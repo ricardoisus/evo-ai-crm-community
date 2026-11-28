@@ -80,6 +80,9 @@ RSpec.describe Api::V1::WhatsappTrackingController, type: :controller do
     expect(response.parsed_body.dig('error', 'details')).to include('A origem Click to WhatsApp só envia para o dataset de mensagens.')
     expect(rule.reload).not_to be_active
 
+    get :rules, params: { inbox_id: inbox.id }, as: :json
+    expect(response.parsed_body['data'].sole['publish_problems']).to include('A origem Click to WhatsApp só envia para o dataset de mensagens.')
+
     post :create_rule, params: { inbox_id: inbox.id, name: '', draft: draft }, as: :json
     expect(response.parsed_body.dig('error', 'details')).to eq(['Informe o nome da regra.'])
   end

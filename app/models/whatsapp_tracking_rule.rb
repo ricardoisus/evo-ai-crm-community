@@ -14,12 +14,15 @@ class WhatsappTrackingRule < ApplicationRecord
   validate :valid_name
   validate :valid_draft
 
-  def publish!
+  # Why the saved draft cannot be published yet; empty when it can.
+  def publish_problems
     missing = %w[trigger frequency event_name destination_id mode].reject { |field| draft[field].present? }
-    if draft['trigger'] == 'stage_entered' && draft.dig('filters', 'stage_id').blank?
-      missing << 'stage_id'
-    end
-    problems = missing.any? ? ["Preencha: #{missing.map { |field| LABELS.fetch(field) }.join(', ')}"] : routing_problems
+    missing << 'stage_id' if draft['trigger'] == 'stage_entered' && draft.dig('filters', 'stage_id').blank?
+    missing.any? ? ["Preencha: #{missing.map { |field| LABELS.fetch(field) }.join(', ')}"] : routing_problems
+  end
+
+  def publish!
+    problems = publish_problems
     if problems.any?
       problems.each { |problem| errors.add(:base, problem) }
       raise ActiveRecord::RecordInvalid, self

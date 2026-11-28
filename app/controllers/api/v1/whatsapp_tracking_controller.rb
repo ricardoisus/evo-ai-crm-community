@@ -143,6 +143,7 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
 
   def rule_data(rule)
     rule.attributes.slice('id', 'name', 'inbox_id', 'draft', 'published', 'active', 'lock_version', 'updated_at')
+        .merge('publish_problems' => rule.publish_problems)
   end
 
   def destination_data(destination)
