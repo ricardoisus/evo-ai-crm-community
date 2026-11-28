@@ -6,9 +6,12 @@ class WhatsappTrackingRule < ApplicationRecord
   OPERATORS = %w[exact contains starts_with].freeze
   MODES = %w[test production].freeze
   FIELDS = %w[trigger frequency filters text event_name destination_id mode].freeze
+  # Messages reach the operator as written: no attribute names or internal keys.
+  LABELS = { 'trigger' => 'Gatilho', 'frequency' => 'Frequência', 'event_name' => 'Evento Meta',
+             'destination_id' => 'Destino Meta', 'mode' => 'Modo', 'stage_id' => 'Etapa de destino' }.freeze
 
   belongs_to :inbox
-  validates :name, presence: true, length: { maximum: 120 }
+  validate :valid_name
   validate :valid_draft
 
   def publish!
@@ -16,8 +19,9 @@ class WhatsappTrackingRule < ApplicationRecord
     if draft['trigger'] == 'stage_entered' && draft.dig('filters', 'stage_id').blank?
       missing << 'stage_id'
     end
-    if missing.any?
-      errors.add(:draft, :blank, message: "Preencha #{missing.join(', ')}")
+    problems = missing.any? ? ["Preencha: #{missing.map { |field| LABELS.fetch(field) }.join(', ')}"] : routing_problems
+    if problems.any?
+      problems.each { |problem| errors.add(:base, problem) }
       raise ActiveRecord::RecordInvalid, self
     end
 
@@ -28,15 +32,39 @@ class WhatsappTrackingRule < ApplicationRecord
     return :missing_trigger unless draft['trigger']
 
     input = event.merge('account_id' => inbox_id, 'inbox_id' => inbox_id)
-    WhatsappTracking::RuleMatcher.new(draft.merge('account_id' => inbox_id), input).result
+    result = WhatsappTracking::RuleMatcher.new(draft.merge('account_id' => inbox_id), input).result
+    return result unless result == :matched
+
+    reachable?(event['origin']) ? result : :destination_mismatch
   end
 
   private
 
+  def destination
+    WhatsappTrackingDestination.find_by(id: draft['destination_id'], inbox_id: inbox_id)
+  end
+
+  def routing_problems
+    WhatsappTracking::CraRouting.problems(draft, destination&.dataset_id)
+  end
+
+  # Would the example event reach the chosen destination at all?
+  def reachable?(origin)
+    return true unless destination
+
+    setup = draft.merge('filters' => draft.fetch('filters', {}).merge({ 'origin' => origin }.compact))
+    WhatsappTracking::CraRouting.problems(setup, destination.dataset_id).empty?
+  end
+
+  def valid_name
+    errors.add(:base, 'Informe o nome da regra.') if name.blank?
+    errors.add(:base, 'O nome da regra passa de 120 caracteres.') if name.to_s.length > 120
+  end
+
   def valid_draft
-    errors.add(:inbox, :invalid) unless inbox&.whatsapp?
+    errors.add(:base, 'A caixa precisa ser de WhatsApp.') unless inbox&.whatsapp?
     unless draft.is_a?(Hash) && (draft.keys - FIELDS).empty?
-      errors.add(:draft, :invalid)
+      errors.add(:base, 'Configuração com campos desconhecidos.')
       return
     end
 
@@ -44,7 +72,7 @@ class WhatsappTrackingRule < ApplicationRecord
     validate_choice('frequency', FREQUENCIES)
     validate_choice('mode', MODES)
     if draft.key?('event_name') && (!draft['event_name'].is_a?(String) || !WhatsappTracking::MetaEvent::EVENT_NAME.match?(draft['event_name']))
-      errors.add(:draft, 'Evento Meta inválido')
+      errors.add(:base, 'Evento Meta inválido: comece com letra e use apenas letras, números e _.')
     end
     validate_filters if draft.key?('filters')
     validate_text if draft.key?('text')
@@ -52,13 +80,13 @@ class WhatsappTrackingRule < ApplicationRecord
   end
 
   def validate_choice(key, choices)
-    errors.add(:draft, "#{key} inválido") if draft.key?(key) && !choices.include?(draft[key])
+    errors.add(:base, "#{LABELS.fetch(key)} inválido.") if draft.key?(key) && !choices.include?(draft[key])
   end
 
   def validate_destination
     return if WhatsappTrackingDestination.exists?(id: draft['destination_id'], inbox_id: inbox_id)
 
-    errors.add(:draft, 'Destino Meta inválido para a caixa')
+    errors.add(:base, 'Escolha um destino Meta desta caixa.')
   end
 
   def validate_filters
@@ -67,7 +95,7 @@ class WhatsappTrackingRule < ApplicationRecord
               filters.values.all? { |value| value.is_a?(String) && value.length.between?(1, 120) } &&
               (!filters.key?('inbox_id') || filters['inbox_id'] == inbox_id)
 
-    errors.add(:draft, 'Filtros inválidos')
+    errors.add(:base, 'Filtros inválidos.')
   end
 
   def validate_text
@@ -75,6 +103,6 @@ class WhatsappTrackingRule < ApplicationRecord
     return if draft['trigger'] != 'stage_entered' && text.is_a?(Hash) && text.keys.sort == %w[operator value] &&
               OPERATORS.include?(text['operator']) && text['value'].is_a?(String) && text['value'].strip.length.between?(1, 500)
 
-    errors.add(:draft, 'Condição de texto inválida')
+    errors.add(:base, 'Preencha o texto da condição.')
   end
 end

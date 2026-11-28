@@ -8,6 +8,8 @@ As mensagens ao vivo da caixa anexada ficam gravadas como `imported`; o tracking
 
 Credencial Meta recusada (expirada ou sem permissão) deixa a conversão em `configuration_error`, com nova tentativa manual dentro dos sete dias; limites de uso são repetidos. A leitura de anúncios segue tentando com espera quando o token de leitura é recusado ou o anúncio não está visível.
 
+A tela e a API atendem somente a caixa anexada à instância CRA. A publicação recusa combinações que nunca disparariam (origem, evento e dataset incompatíveis). O histórico registra ID do evento, origem, regra, etapa e horário do evento.
+
 A atribuição web usa o marcador existente e o consentimento vigente. O clique CTWA usa o identificador entregue pelo provedor. O módulo usa a mesma chave de deduplicação e o mesmo cálculo do ID da conversão que o legado. A configuração por caixa tem rascunho e publicação independentes. Os recibos mostram resultado e códigos numéricos da Meta.
 
 ## Preparação e observação

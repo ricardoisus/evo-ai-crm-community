@@ -37,7 +37,8 @@ RSpec.describe Webhooks::EvolutionAttachedJob, 'native tracking capture' do
     whatsapp_message(context: { externalAdReply: { ctwaClid: 'synthetic_click', sourceId: '123' } })
 
     expect(inbox.messages.sole).to be_imported
-    expect(WhatsappTrackingDelivery.sole).to have_attributes(mode: 'observation', status: 'observed')
+    expect(WhatsappTrackingDelivery.sole).to have_attributes(mode: 'observation', status: 'observed',
+                                                             rule_name: 'message_received ctwa', rule_trigger: 'message_received')
     expect(WhatsappTrackingDelivery.sole.event).to include('event_name' => 'LeadSubmitted')
   end
 

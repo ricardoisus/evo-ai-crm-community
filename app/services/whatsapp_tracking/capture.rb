@@ -135,7 +135,8 @@ module WhatsappTracking
       conversion = convert(rule, setup, facts, attribution, acquisition, secret)
       return unless conversion && conversion[:dataset_id] == target.dataset_id
 
-      delivery = { inbox_id: @inbox_id, credential_ref: target.credential_ref, **conversion }
+      context = { rule_id: rule.id, rule_name: rule.name, rule_trigger: setup['trigger'], stage_id: facts['stage_id'] }
+      delivery = { inbox_id: @inbox_id, credential_ref: target.credential_ref, context: context, **conversion }
       if setup['mode'] == 'production' && DeliveryMode.production_inbox_ids.include?(@inbox_id)
         WhatsappTrackingDelivery.enqueue!(**delivery, consent_visitor_id: attribution[:consent_visitor_id])
       else

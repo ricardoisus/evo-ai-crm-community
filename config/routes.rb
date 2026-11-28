@@ -304,6 +304,7 @@ Rails.application.routes.draw do
         end
       end
 
+      get 'whatsapp_tracking/inboxes', to: 'whatsapp_tracking#inboxes'
       scope 'whatsapp_tracking/:inbox_id', controller: :whatsapp_tracking, as: :whatsapp_tracking do
         get :rules
         post :rules, action: :create_rule

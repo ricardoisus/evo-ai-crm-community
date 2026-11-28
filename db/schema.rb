@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_11_28_120000) do
+ActiveRecord::Schema[7.1].define(version: 2026_11_28_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1869,6 +1869,10 @@ ActiveRecord::Schema[7.1].define(version: 2026_11_28_120000) do
     t.string "mode", default: "production", null: false
     t.datetime "expires_at", null: false
     t.uuid "consent_visitor_id"
+    t.uuid "rule_id"
+    t.string "rule_name", limit: 120
+    t.string "rule_trigger", limit: 30
+    t.uuid "stage_id"
     t.index ["claimed_at"], name: "idx_whatsapp_tracking_delivery_claimed", where: "((status)::text = 'sending'::text)"
     t.index ["consent_visitor_id"], name: "index_whatsapp_tracking_deliveries_on_consent_visitor_id"
     t.index ["inbox_id", "event_id", "dataset_id", "mode"], name: "idx_whatsapp_tracking_delivery_identity", unique: true

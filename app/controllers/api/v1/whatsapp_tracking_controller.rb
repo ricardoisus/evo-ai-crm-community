@@ -2,14 +2,14 @@
 
 class Api::V1::WhatsappTrackingController < Api::V1::BaseController
   require_permissions({
-    rules: 'automation_rules.read', create_rule: 'automation_rules.create', update_rule: 'automation_rules.update',
+    inboxes: 'automation_rules.read', rules: 'automation_rules.read', create_rule: 'automation_rules.create', update_rule: 'automation_rules.update',
     publish: 'automation_rules.update', pause: 'automation_rules.update', simulate: 'automation_rules.read',
     destinations: 'automation_rules.read', create_destination: 'automation_rules.create',
     update_destination: 'automation_rules.update', history: 'automation_rules.read', retry_delivery: 'automation_rules.update'
   })
 
   before_action :require_admin
-  before_action :load_inbox
+  before_action :load_inbox, except: :inboxes
   before_action :load_rule, only: %i[update_rule publish pause simulate]
 
   rescue_from ActiveRecord::RecordInvalid do |error|
@@ -19,6 +19,13 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
 
   rescue_from ActiveRecord::StaleObjectError do
     error_response('conflict', 'A regra mudou. Atualize a página.', status: :conflict)
+  end
+
+  def inboxes
+    boxes = Inbox.where(channel_type: 'Channel::Whatsapp').order(:name, :id).select { |box| WhatsappTracking::Capture.cra_inbox?(box) }
+    success_response(data: boxes.map do |box|
+      { 'id' => box.id, 'name' => box.name, 'instance_name' => box.channel.provider_config['instance_name'] }
+    end)
   end
 
   def rules
@@ -45,7 +52,7 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
 
   def simulate
     event = params.require(:event).permit(:trigger, :pipeline_id, :stage_id, :from_stage_id, :origin,
-                                         :message_type, :private, :imported, :confirmed, :text).to_h
+                                         :message_type, :private, :imported, :confirmed, :text).to_h.reject { |_, value| value == '' }
     event['trigger'] ||= @rule.draft['trigger']
     success_response(data: { result: @rule.simulate(event) })
   end
@@ -72,7 +79,8 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
     page = (Integer(params[:page], exception: false) || 1).clamp(1, 100_000)
     per_page = 25
     records = scope.offset((page - 1) * per_page).limit(per_page)
-    success_response(data: records.map { |delivery| delivery_data(delivery) },
+    stages = stage_names(records)
+    success_response(data: records.map { |delivery| delivery_data(delivery, stages) },
                      meta: { page: page, per_page: per_page, total_count: scope.count })
   end
 
@@ -100,7 +108,7 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
 
   def load_inbox
     @inbox = Inbox.find(params[:inbox_id])
-    head :not_found unless @inbox.whatsapp?
+    head :not_found unless WhatsappTracking::Capture.cra_inbox?(@inbox)
   end
 
   def load_rule
@@ -139,13 +147,22 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
 
   def destination_data(destination)
     destination.attributes.slice('id', 'name', 'inbox_id', 'dataset_id').merge(
+      'channel' => WhatsappTracking::CraRouting.channel(destination.dataset_id),
       'credential_configured' => ENV[destination.credential_ref].present?
     )
   end
 
-  def delivery_data(delivery)
-    delivery.attributes.slice('id', 'event_id', 'dataset_id', 'mode', 'status', 'attempt_count', 'available_at', 'created_at').merge(
+  def stage_names(deliveries)
+    PipelineStage.where(id: deliveries.filter_map(&:stage_id)).pluck(:id, :name).to_h
+  end
+
+  def delivery_data(delivery, stages = stage_names([delivery]))
+    delivery.attributes.slice('id', 'event_id', 'dataset_id', 'mode', 'status', 'attempt_count', 'available_at', 'created_at',
+                              'rule_name').merge(
       'event_name' => delivery.event['event_name'],
+      'event_time' => delivery.event['event_time'] && Time.at(delivery.event['event_time']).utc.iso8601,
+      'origin' => delivery.event['action_source'] == 'business_messaging' ? 'ctwa' : delivery.event['action_source'],
+      'trigger' => delivery.rule_trigger, 'stage_name' => stages[delivery.stage_id],
       'receipts' => delivery.receipts.sort_by(&:attempt_number).map do |receipt|
         receipt.attributes.slice('attempt_number', 'status', 'http_status', 'error_code', 'error_subcode', 'created_at')
       end
