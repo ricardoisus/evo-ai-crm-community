@@ -37,6 +37,7 @@ class WhatsappTrackingRule < ApplicationRecord
     input = event.merge('account_id' => inbox_id, 'inbox_id' => inbox_id)
     result = WhatsappTracking::RuleMatcher.new(draft.merge('account_id' => inbox_id), input).result
     return result unless result == :matched
+    return :incomplete_draft unless destination
 
     reachable?(event['origin']) ? result : :destination_mismatch
   end
@@ -53,8 +54,6 @@ class WhatsappTrackingRule < ApplicationRecord
 
   # Would the example event reach the chosen destination at all?
   def reachable?(origin)
-    return true unless destination
-
     setup = draft.merge('filters' => draft.fetch('filters', {}).merge({ 'origin' => origin }.compact))
     WhatsappTracking::CraRouting.problems(setup, destination.dataset_id).empty?
   end

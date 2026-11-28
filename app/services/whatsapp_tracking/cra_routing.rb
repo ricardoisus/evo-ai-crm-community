@@ -24,10 +24,10 @@ module WhatsappTracking
 
     def origin_problem(origin, channel)
       return if origin.nil?
-      return 'Escolha uma origem disponível: Site ou um dos tipos de anúncio.' unless ORIGINS.include?(origin)
+      return 'Escolha uma origem disponível: Site, Click to WhatsApp ou Chat.' unless ORIGINS.include?(origin)
       return 'A origem Click to WhatsApp só envia para o dataset de mensagens.' if origin == 'ctwa' && channel != 'messaging'
 
-      'As origens Site e indicação de anúncio só enviam para o dataset do site.' if origin != 'ctwa' && channel != 'website'
+      'As origens Site e Chat só enviam para o dataset do site.' if origin != 'ctwa' && channel != 'website'
     end
 
     def event_problem(setup, channel)

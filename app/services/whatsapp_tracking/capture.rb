@@ -55,7 +55,8 @@ module WhatsappTracking
     end
 
     def self.cra_inbox?(inbox)
-      inbox&.whatsapp? && inbox.channel.provider_config['attached_instance_id'] == LeadAutomations::CraAcquisition::INSTANCE_ID
+      inbox&.whatsapp? &&
+        inbox.channel&.provider_config&.dig('attached_instance_id') == LeadAutomations::CraAcquisition::INSTANCE_ID
     end
 
     def self.inbound_time(signal, fallback)

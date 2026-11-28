@@ -68,6 +68,23 @@ RSpec.describe Api::V1::WhatsappTrackingController, type: :controller do
     expect(response).to have_http_status(:not_found)
   end
 
+  it 'keeps listing the supported inbox when another WhatsApp inbox has lost its channel' do
+    inbox
+    Channel::Whatsapp.where(id: unsupported_inbox.channel_id).delete_all
+
+    get :inboxes, as: :json
+
+    expect(response.parsed_body['data'].pluck('id')).to eq([inbox.id])
+  end
+
+  it 'does not report a match for a draft that has no destination yet' do
+    rule = WhatsappTrackingRule.create!(inbox: inbox, name: 'Incompleta', draft: { 'trigger' => 'message_received' })
+
+    post :simulate, params: { inbox_id: inbox.id, id: rule.id, event: { text: 'Olá' } }, as: :json
+
+    expect(response.parsed_body.dig('data', 'result')).to eq('incomplete_draft')
+  end
+
   it 'says in plain words why a rule cannot be published' do
     post :create_rule, params: { inbox_id: inbox.id, name: 'Incompleta', draft: draft.except(:event_name) }, as: :json
     rule = WhatsappTrackingRule.sole
