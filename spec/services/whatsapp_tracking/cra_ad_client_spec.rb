@@ -3,6 +3,8 @@
 require 'rails_helper'
 
 RSpec.describe WhatsappTracking::CraAdClient do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:client) { described_class.new(token: 'synthetic') }
   let(:http) { double('HTTP') }
   let(:response) { double('response', code: '200') }
@@ -27,6 +29,19 @@ RSpec.describe WhatsappTracking::CraAdClient do
     expect(result[:resolution]).to include('ad_name' => 'Synthetic ad', 'adset_id' => '200', 'campaign_id' => '300',
                                            'platforms' => 'facebook,instagram', 'creative_id' => '400')
     expect(result[:resolution].to_json).not_to include('private response details', 'placement')
+  end
+
+  it 'retries later, instead of giving up on the ad, while the read token is denied or the ad is not visible' do
+    %w[forbidden not_found].each_with_index do |status, index|
+      ad = CraTrackingAd.create!(ad_id: "90#{index}", next_attempt_at: Time.current)
+      ad.finish!(ad.claim, status: status, cooldown: false)
+
+      expect(CraTrackingAd.due).not_to include(ad)
+      travel 3.minutes do
+        expect(CraTrackingAd.due).to include(ad)
+        expect(ad.claim).to eq(2)
+      end
+    end
   end
 
   it 'rejects another ad account and stops new lookups when usage is high' do

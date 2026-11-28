@@ -49,6 +49,21 @@ RSpec.describe WhatsappTrackingDelivery do
     expect(described_class.enqueue!(**attributes).id).to eq(delivery.id)
   end
 
+  it 'removes personal data from every delivery of a revoked visitor and cancels what could still be sent' do
+    visitor = CraTrackingSiteVisitor.create!(visitor_key: 'b' * 64, expires_at: 1.day.from_now)
+    statuses = %w[pending retryable configuration_error exhausted sending uncertain expired rejected]
+    rows = statuses.each_with_index.map do |status, index|
+      row = described_class.enqueue!(**attributes.merge(event_id: index.to_s.rjust(64, '0'), consent_visitor_id: visitor.id))
+      row.update!(status: status)
+      row
+    end
+
+    described_class.cancel_visitor!(visitor.id)
+
+    expect(rows.map { |row| row.reload.status }).to eq(%w[cancelled cancelled cancelled cancelled sending uncertain expired rejected])
+    expect(rows.flat_map { |row| row.event.keys } & %w[user_data event_source_url]).to be_empty
+  end
+
   it 'leaves an abandoned claim uncertain and excludes it from retry' do
     delivery = described_class.enqueue!(**attributes)
     delivery.claim
