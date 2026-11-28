@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
 class CraTrackingAd < ApplicationRecord
-  scope :due, -> { where(status: %w[pending retry resolving]).where(next_attempt_at: ..Time.current) }
+  # `forbidden` and `not_found` also follow an expired or under-permissioned read
+  # token, so they stay in the backoff queue instead of ending the lookup.
+  OPEN_STATUSES = %w[pending retry resolving forbidden not_found].freeze
+
+  scope :due, -> { where(status: OPEN_STATUSES).where(next_attempt_at: ..Time.current) }
 
   def self.cooling_down?
     where('cooldown_until > ?', Time.current).exists?
@@ -9,7 +13,7 @@ class CraTrackingAd < ApplicationRecord
 
   def claim
     with_lock do
-      next unless %w[pending retry resolving].include?(status) && next_attempt_at <= Time.current
+      next unless OPEN_STATUSES.include?(status) && next_attempt_at <= Time.current
 
       update!(status: 'resolving', attempt_count: attempt_count + 1, next_attempt_at: 2.minutes.from_now)
       attempt_count

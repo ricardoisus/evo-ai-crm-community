@@ -2,6 +2,8 @@
 
 class WhatsappTrackingDelivery < ApplicationRecord
   MANUAL_RETRY_STATUSES = %w[configuration_error exhausted].freeze
+  UNSENT_STATUSES = %w[pending retryable configuration_error exhausted].freeze
+  PERSONAL_DATA_KEYS = %w[user_data event_source_url].freeze
 
   belongs_to :inbox
   belongs_to :consent_visitor, class_name: 'CraTrackingSiteVisitor', optional: true
@@ -48,11 +50,10 @@ class WhatsappTrackingDelivery < ApplicationRecord
   end
 
   def self.cancel_visitor!(visitor_id)
-    where(consent_visitor_id: visitor_id, status: %w[pending retryable configuration_error exhausted]).find_each do |record|
+    where(consent_visitor_id: visitor_id).find_each do |record|
       record.with_lock do
-        if %w[pending retryable configuration_error exhausted].include?(record.status)
-          record.update!(status: 'cancelled', event: record.event.except('user_data', 'event_source_url'))
-        end
+        status = UNSENT_STATUSES.include?(record.status) ? 'cancelled' : record.status
+        record.update!(status: status, event: record.event.except(*PERSONAL_DATA_KEYS))
       end
     end
   end
@@ -103,7 +104,7 @@ class WhatsappTrackingDelivery < ApplicationRecord
                      **receipt.slice(:http_status, :error_code, :error_subcode))
 
     next_status = disposition == :retryable && attempt_count >= 5 ? :exhausted : disposition
-    payload = %i[accepted cancelled rejected].include?(next_status) ? event.except('user_data', 'event_source_url') : event
+    payload = %i[accepted cancelled rejected].include?(next_status) ? event.except(*PERSONAL_DATA_KEYS) : event
     update!(status: next_status, claimed_at: nil, event: payload, available_at: Time.current + (2**[attempt_count, 5].min).minutes)
   end
 end

@@ -4,8 +4,25 @@ module WhatsappTracking
   # Evaluate inside the source transaction. Persist only delivery identity and
   # minimized event data, so a restart cannot lose a committed conversion.
   class Capture
+    # Both entry points run inside the write of the source record: nothing here
+    # may lose a message or a stage change, so failures stay in a savepoint.
     def self.message(message, reconciling: false)
-      return unless message.inbox.whatsapp? && !message.private? && !message.imported? && !message.failed?
+      isolated { evaluate_message(message, reconciling) }
+    end
+
+    def self.stage(item)
+      isolated { evaluate_stage(item) }
+    end
+
+    def self.isolated
+      WhatsappTrackingDelivery.transaction(requires_new: true) { yield }
+    rescue StandardError => e
+      Rails.logger.warn("[WHATSAPP_TRACKING] event_capture_failed error=#{e.class}")
+      nil
+    end
+
+    def self.evaluate_message(message, reconciling)
+      return unless message.inbox.whatsapp? && !message.private? && !history?(message) && !message.failed?
       return unless message.source_id.present? && cra_inbox?(message.inbox)
 
       trigger = if message.incoming? && (message.previously_new_record? || reconciling)
@@ -31,6 +48,12 @@ module WhatsappTracking
       )
     end
 
+    # The attached inbox stores its live observations as `imported` (so generic
+    # automations stay off); every other imported message is history.
+    def self.history?(message)
+      message.imported? && message.content_attributes['evolution_attached'] != true
+    end
+
     def self.cra_inbox?(inbox)
       inbox&.whatsapp? && inbox.channel.provider_config['attached_instance_id'] == LeadAutomations::CraAcquisition::INSTANCE_ID
     end
@@ -41,7 +64,7 @@ module WhatsappTracking
       fallback
     end
 
-    def self.stage(item)
+    def self.evaluate_stage(item)
       return if item.lead_automation_context
 
       previous, current = item.saved_change_to_pipeline_stage_id
@@ -67,26 +90,24 @@ module WhatsappTracking
       return unless @contact && DeliveryMode.capture_inbox_ids.include?(@inbox_id)
       return unless event.fetch('occurred_at').between?(7.days.ago, 1.minute.from_now)
 
-      WhatsappTrackingDelivery.transaction(requires_new: true) do
-        acquisition = cra_acquisition(event)
-        source_proof = acquisition_proof(acquisition)
-        signal = event['signal'].presence || source_proof || acquisition&.signal || {}
-        secret = ENV['WHATSAPP_TRACKING_CRA_DEDUP_SECRET']
-        next false if secret.blank?
+      acquisition = cra_acquisition(event)
+      source_proof = acquisition_proof(acquisition)
+      signal = event['signal'].presence || source_proof || acquisition&.signal || {}
+      secret = ENV['WHATSAPP_TRACKING_CRA_DEDUP_SECRET']
+      return false if secret.blank?
 
-        attribution = attribution_for(event, signal, acquisition, secret)
-        next false unless attribution
-        next false if event['trigger'] == 'stage_entered' && !source_proof && acquisition&.message_id.nil?
+      attribution = attribution_for(event, signal, acquisition, secret)
+      return false unless attribution
+      return false if event['trigger'] == 'stage_entered' && !source_proof && acquisition&.message_id.nil?
 
-        facts = event.merge('account_id' => @inbox_id, 'inbox_id' => @inbox_id,
-                            'origin' => attribution[:action_source] == 'business_messaging' ? 'ctwa' : attribution[:action_source])
-        rule_scope.find_each { |rule| evaluate(rule, facts, attribution, acquisition, secret) }
-        project_site(event, attribution)
-        true
-      end
-    rescue ActiveRecord::ActiveRecordError, ArgumentError, KeyError
-      Rails.logger.warn('[WHATSAPP_TRACKING] event_capture_failed')
+      facts = event.merge('account_id' => @inbox_id, 'inbox_id' => @inbox_id,
+                          'origin' => attribution[:action_source] == 'business_messaging' ? 'ctwa' : attribution[:action_source])
+      rule_scope.find_each { |rule| evaluate(rule, facts, attribution, acquisition, secret) }
+      project_site(event, attribution)
+      true
     end
+
+    private_class_method :history?, :isolated, :evaluate_message, :evaluate_stage
 
     private
 

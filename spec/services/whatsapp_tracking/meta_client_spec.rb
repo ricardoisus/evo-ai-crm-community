@@ -33,6 +33,22 @@ RSpec.describe WhatsappTracking::MetaClient do
     expect(client.deliver({})).to eq(status: :rejected, http_status: 400, error_code: 100, error_subcode: 7)
   end
 
+  it 'holds the conversion for the operator when the credential is expired or lacks permission' do
+    [[400, 190], [400, 102], [400, 10], [400, 200], [401, nil], [403, nil]].each do |http_status, code|
+      respond(http_status, JSON.generate(error: { code: code }))
+      expect(client.deliver({})).to include(status: :configuration_error), "HTTP #{http_status}, code #{code.inspect}"
+    end
+    respond(400, '{"error":{"code":100,"error_subcode":33}}')
+    expect(client.deliver({})).to include(status: :configuration_error)
+  end
+
+  it 'retries Meta rate limits reported with a 400' do
+    [4, 17, 32, 613, 80_004].each do |code|
+      respond(400, JSON.generate(error: { code: code }))
+      expect(client.deliver({})).to include(status: :retryable), "code #{code}"
+    end
+  end
+
   it 'classifies a throttled request as retryable' do
     respond(429, '{}')
     expect(client.deliver({})).to include(status: :retryable)

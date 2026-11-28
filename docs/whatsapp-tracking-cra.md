@@ -4,6 +4,10 @@
 
 A primeira operação usa exclusivamente a caixa WhatsApp anexada à instância CRA. Use a regra ativa com escopo `client:cra` e etapa `Pré-Qualificado`. A configuração inicial publica regras para `Lead` no dataset web, `LeadSubmitted` no dataset de mensagens e `QualifiedLead` no dataset da origem selecionada.
 
+As mensagens ao vivo da caixa anexada ficam gravadas como `imported`; o tracking as reconhece pela marca de observação e continua ignorando históricos. Os sinais de origem dependem da captura de aquisição já existente: `CRA_ACQUISITION_ENABLED=true` no Sidekiq e a regra ativa `client:cra` da caixa.
+
+Credencial Meta recusada (expirada ou sem permissão) deixa a conversão em `configuration_error`, com nova tentativa manual dentro dos sete dias; limites de uso são repetidos. A leitura de anúncios segue tentando com espera quando o token de leitura é recusado ou o anúncio não está visível.
+
 A atribuição web usa o marcador existente e o consentimento vigente. O clique CTWA usa o identificador entregue pelo provedor. O módulo usa a mesma chave de deduplicação e o mesmo cálculo do ID da conversão que o legado. A configuração por caixa tem rascunho e publicação independentes. Os recibos mostram resultado e códigos numéricos da Meta.
 
 ## Preparação e observação

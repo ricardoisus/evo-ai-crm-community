@@ -9,6 +9,10 @@ module WhatsappTracking
     GRAPH_HOST = 'graph.facebook.com'
     GRAPH_VERSION = 'v25.0'
     MAX_RECEIPT_BYTES = 16_384
+    # Meta reports these with HTTP 400 as often as with 401/403/429.
+    RATE_LIMIT_CODES = [4, 17, 32, 613, 80_004].freeze
+    CREDENTIAL_CODES = [10, 102, 190, *200..299].freeze
+    MISSING_PERMISSION_SUBCODE = [100, 33].freeze
 
     def initialize(dataset_id:, token:)
       raise ArgumentError, 'invalid dataset id' unless /\A[0-9]{1,30}\z/.match?(dataset_id)
@@ -67,8 +71,18 @@ module WhatsappTracking
 
     def disposition(http_status, body)
       return :accepted if (200..299).cover?(http_status) && body['events_received'] == 1
-      return :retryable if http_status == 429
       return :uncertain if (200..299).cover?(http_status) || http_status == 408 || http_status >= 500
+
+      error_disposition(http_status, body['error'])
+    end
+
+    # A refused credential or a rate limit says nothing about the conversion, so
+    # neither may drop it the way a rejected payload does.
+    def error_disposition(http_status, error)
+      code = integer_field(error, 'code')
+      return :retryable if http_status == 429 || RATE_LIMIT_CODES.include?(code)
+      return :configuration_error if [401, 403].include?(http_status) || CREDENTIAL_CODES.include?(code)
+      return :configuration_error if [code, integer_field(error, 'error_subcode')] == MISSING_PERMISSION_SUBCODE
 
       :rejected
     end
