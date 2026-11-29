@@ -19,6 +19,9 @@ module WhatsappTracking
       CraTrackingSiteEvent.where(created_at: ..SITE_EVENTS.ago).delete_all
       CraTrackingCandidate.where(created_at: ..CANDIDATES.ago).delete_all
       CraTrackingIntakeReceipt.where(created_at: ..INTAKE_RECEIPTS.ago).delete_all
+    rescue StandardError => e
+      # Runs ahead of the sweep, which must still dispatch.
+      Rails.logger.warn("[WHATSAPP_TRACKING] retention_failed error=#{e.class}")
     end
 
     private

@@ -64,6 +64,16 @@ RSpec.describe WhatsappTracking::SweepJob do
     expect(CraTrackingIntakeReceipt.ids).to eq([receipt.id])
   end
 
+  it 'keeps dispatching when retention fails' do
+    allow(WhatsappTrackingDelivery).to receive(:purge_expired!).and_raise(ActiveRecord::StatementInvalid, 'synthetic')
+    stub_const('ENV', ENV.to_h.merge('WHATSAPP_TRACKING_DELIVERY_ENABLED' => 'true', 'WHATSAPP_TRACKING_DELIVERY_INBOX_IDS' => inbox.id))
+    row = delivery('pending', occurred_at: 1.hour.ago, mode: 'test')
+
+    described_class.perform_now
+
+    expect(enqueued_jobs.map { |job| [job['job_class'], job['arguments']] }).to include(['WhatsappTracking::DeliverJob', [row.id]])
+  end
+
   it 'does not let acquisitions that cannot be projected block the ones behind them' do
     stub_const('ENV', ENV.to_h.merge('WHATSAPP_TRACKING_DELIVERY_ENABLED' => 'true',
                                      'WHATSAPP_TRACKING_DELIVERY_INBOX_IDS' => inbox.id,
