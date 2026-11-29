@@ -3,6 +3,9 @@ class DeleteObjectJob < ApplicationJob
   INBOX_CONVERSATION_BATCH_SIZE = 100
 
   def perform(object, user = nil, ip = nil)
+    # The channel refuses to destroy an attached inbox; do not empty it first.
+    return if object.is_a?(Inbox) && object.channel.try(:evolution_attached?)
+
     cleanup_before_destroy!(object)
 
     object.destroy!

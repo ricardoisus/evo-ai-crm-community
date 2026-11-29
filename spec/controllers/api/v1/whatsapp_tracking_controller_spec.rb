@@ -133,6 +133,66 @@ RSpec.describe Api::V1::WhatsappTrackingController, type: :controller do
                                                          'event_time' => occurred_at.utc.iso8601)
   end
 
+  it 'says whether each delivery still accepts a manual retry' do
+    states = { 'configuration_error' => 1.hour.ago, 'exhausted' => 8.days.ago, 'observed' => 1.hour.ago }
+    states.each_with_index do |(status, occurred_at), index|
+      WhatsappTrackingDelivery.enqueue!(
+        inbox_id: inbox.id, dataset_id: '123', credential_ref: 'WHATSAPP_TRACKING_META_TEST_TOKEN', event_name: 'Lead',
+        event_id: index.to_s.rjust(64, '0'), occurred_at: occurred_at,
+        attribution: { action_source: 'chat', ads_consent: true, phone: '+5511999999999' }
+      ).update!(status: status)
+    end
+
+    get :history, params: { inbox_id: inbox.id }, as: :json
+
+    retryable = response.parsed_body['data'].to_h { |row| [row['status'], row['retryable']] }
+    expect(retryable).to eq('configuration_error' => true, 'exhausted' => false, 'observed' => false)
+  end
+
+  it 'refuses a standard Meta event written with the wrong capitalisation but keeps custom events' do
+    post :create_rule, params: { inbox_id: inbox.id, name: 'Grafia', draft: draft.merge(event_name: 'qualifiedlead') }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.body).to include('QualifiedLead')
+
+    post :create_rule, params: { inbox_id: inbox.id, name: 'Próprio', draft: draft.merge(event_name: 'ConsultaAgendada') }, as: :json
+    expect(response).to have_http_status(:created)
+  end
+
+  it 'names the filters an example event fails' do
+    rule = WhatsappTrackingRule.create!(inbox: inbox, name: 'Filtros', draft: {
+                                          'trigger' => 'message_received', 'destination_id' => destination.id,
+                                          'filters' => { 'origin' => 'website', 'message_type' => 'text' }
+                                        })
+
+    post :simulate, params: { inbox_id: inbox.id, id: rule.id, event: { message_type: 'text' } }, as: :json
+
+    expect(response.parsed_body['data']).to eq('result' => 'filter_mismatch', 'failed_filters' => ['origin'])
+  end
+
+  it 'filters the history by origin, event and period, and reports the latest match' do
+    rows = [['Lead', 'chat', 3.days.ago], ['Lead', 'website', 2.days.ago], ['LeadSubmitted', 'business_messaging', 1.hour.ago]]
+    ids = rows.each_with_index.map do |(name, source, time), index|
+      WhatsappTrackingDelivery.create!(
+        inbox: inbox, event_id: index.to_s.rjust(64, '0'), dataset_id: '123', credential_ref: 'WHATSAPP_TRACKING_META_TEST_TOKEN',
+        mode: 'observation', status: 'observed', available_at: time, expires_at: time + 7.days, created_at: time, rule_name: 'Regra',
+        event: { event_name: name, action_source: source, event_time: time.to_i }
+      ).id
+    end
+    history = lambda do |**filters|
+      get :history, params: { inbox_id: inbox.id, **filters }, as: :json
+      response.parsed_body['data'].pluck('id')
+    end
+
+    expect(history.call(origin: 'ctwa')).to eq([ids[2]])
+    expect(history.call(origin: 'website')).to eq([ids[1]])
+    expect(history.call(event_name: 'Lead')).to eq([ids[1], ids[0]])
+    expect(history.call(from: 60.hours.ago.iso8601, to: 1.day.ago.iso8601)).to eq([ids[1]])
+    expect(history.call(from: 'invalid').size).to eq(3)
+
+    get :rules, params: { inbox_id: inbox.id }, as: :json
+    expect(Time.iso8601(response.parsed_body.dig('meta', 'last_match_at'))).to be_within(1.second).of(rows[2][2])
+  end
+
   def whatsapp_inbox(phone, instance: LeadAutomations::CraAcquisition::INSTANCE_ID)
     channel = Channel::Whatsapp.create!(provider: 'evolution', phone_number: phone,
                                         provider_config: { instance_name: 'Tracking', attached_instance_id: instance })

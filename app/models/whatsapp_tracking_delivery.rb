@@ -11,7 +11,6 @@ class WhatsappTrackingDelivery < ApplicationRecord
                      dependent: :restrict_with_exception
 
   scope :ready, -> { where(status: %w[pending retryable]).where(available_at: ..Time.current) }
-  scope :expired, -> { where(status: %w[pending retryable]).where(expires_at: ..Time.current) }
   scope :abandoned, -> { where(status: 'sending').where(claimed_at: ..10.minutes.ago) }
 
   def self.enqueue!(inbox_id:, dataset_id:, credential_ref:, event_name:, event_id:, occurred_at:, attribution:, mode: 'production',
@@ -50,6 +49,16 @@ class WhatsappTrackingDelivery < ApplicationRecord
     end
   end
 
+  # After the seven day window nothing is sent anymore, whether it was waiting,
+  # held for a person or already finished.
+  def self.purge_expired!
+    overdue = where(expires_at: ..Time.current)
+    overdue.where(status: UNSENT_STATUSES).update_all(status: 'expired', updated_at: Time.current)
+    overdue.where.not(status: 'sending')
+           .where('jsonb_exists_any(event, ARRAY[:keys])', keys: PERSONAL_DATA_KEYS)
+           .update_all(['event = event - ARRAY[:keys]::text[], updated_at = :now', { keys: PERSONAL_DATA_KEYS, now: Time.current }])
+  end
+
   def self.cancel_visitor!(visitor_id)
     where(consent_visitor_id: visitor_id).find_each do |record|
       record.with_lock do
@@ -64,7 +73,7 @@ class WhatsappTrackingDelivery < ApplicationRecord
       return unless %w[pending retryable].include?(status) && available_at <= Time.current
 
       if expires_at <= Time.current
-        update!(status: 'expired')
+        update!(status: 'expired', event: event.except(*PERSONAL_DATA_KEYS))
         next
       end
 
@@ -81,9 +90,13 @@ class WhatsappTrackingDelivery < ApplicationRecord
     end
   end
 
+  def retryable_manually?
+    MANUAL_RETRY_STATUSES.include?(status) && expires_at > Time.current
+  end
+
   def retry_manually
     with_lock do
-      next false unless MANUAL_RETRY_STATUSES.include?(status) && expires_at > Time.current
+      next false unless retryable_manually?
 
       update!(status: 'pending', available_at: Time.current)
     end
@@ -105,7 +118,7 @@ class WhatsappTrackingDelivery < ApplicationRecord
                      **receipt.slice(:http_status, :error_code, :error_subcode))
 
     next_status = disposition == :retryable && attempt_count >= 5 ? :exhausted : disposition
-    payload = %i[accepted cancelled rejected].include?(next_status) ? event.except(*PERSONAL_DATA_KEYS) : event
+    payload = %i[accepted cancelled rejected expired].include?(next_status) ? event.except(*PERSONAL_DATA_KEYS) : event
     update!(status: next_status, claimed_at: nil, event: payload, available_at: Time.current + (2**[attempt_count, 5].min).minutes)
   end
 end

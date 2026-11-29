@@ -28,6 +28,13 @@ module WhatsappTracking
       :matched
     end
 
+    def failed_filters
+      FILTERS.filter_map do |filter, fact|
+        expected = rule.fetch('filters', {})[filter]
+        filter unless expected.nil? || expected == event[fact]
+      end
+    end
+
     private
 
     attr_reader :rule, :event
@@ -40,10 +47,7 @@ module WhatsappTracking
     end
 
     def filters_match?
-      FILTERS.all? do |filter, fact|
-        expected = rule.fetch('filters', {})[filter]
-        expected.nil? || expected == event[fact]
-      end
+      failed_filters.empty?
     end
 
     def text_matches?

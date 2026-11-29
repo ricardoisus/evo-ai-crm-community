@@ -8,17 +8,10 @@ module LeadAutomations
         raw = raw.deep_dup
         raw['key']['remoteJid'] = raw['key']['remoteJidAlt']
       end
-      base = SignalExtractor.call(raw, inbox: inbox, instance_name: params[:instance], envelope_type: params[:type])
+      message = unwrap(raw['message'] || {})
+      context = merged_context(raw, message)
+      base = SignalExtractor.call(raw.merge('contextInfo' => context), inbox: inbox, instance_name: params[:instance], envelope_type: params[:type])
       return unless base
-      message = raw['message'] || {}
-      5.times do
-        wrapper = SignalExtractor::WRAPPERS.find { |k| message[k].is_a?(Hash) }
-        break unless wrapper
-        message = message.dig(wrapper, 'message') || {}
-      end
-      context = raw['contextInfo']
-      context = SignalExtractor::TYPES.filter_map { |k| message.dig(k, 'contextInfo') }.first unless context.is_a?(Hash)
-      context ||= {}
       ad = context['externalAdReply'].is_a?(Hash) ? context['externalAdReply'] : {}
       if base[:source] == 'ctwa' && WhatsappTracking::MetaEvent::CLICK_ID.match?(base[:signal]['ctwa_clid'])
         base[:signal]['tracking_click_verified'] = true
@@ -43,10 +36,28 @@ module LeadAutomations
       base[:signal]['tracking_ad_referral'] = true if source_type == 'ad' && /\A[0-9]{1,30}\z/.match?(base[:signal]['source_id'])
       base[:signal]['instance_id'] = CraAcquisition::INSTANCE_ID
       base[:signal]['provider_message_id'] = raw.dig('key', 'id')
-      text = message['conversation'] || message.dig('extendedTextMessage', 'text') || message.dig('imageMessage', 'caption')
+      text = message['conversation'] || message.dig('extendedTextMessage', 'text') ||
+             %w[imageMessage videoMessage documentMessage].filter_map { |type| message.dig(type, 'caption') }.first
       tracking = WhatsappTracking::JourneyMarker.decode(text)
       base[:signal]['visitor_id'] = tracking[:visitor_id] if tracking[:tracking] == :journey
       base
     end
+
+    def self.unwrap(message)
+      5.times do
+        wrapper = SignalExtractor::WRAPPERS.find { |k| message[k].is_a?(Hash) }
+        break unless wrapper
+        message = message.dig(wrapper, 'message') || {}
+      end
+      message
+    end
+
+    # The provider can split the context between the message and the envelope.
+    # Same precedence as the previous system: the envelope wins.
+    def self.merged_context(raw, message)
+      typed = SignalExtractor::TYPES.filter_map { |k| message.dig(k, 'contextInfo') }.first
+      [message['contextInfo'], typed, raw['contextInfo']].grep(Hash).reduce({}, :merge)
+    end
+    private_class_method :unwrap, :merged_context
   end
 end

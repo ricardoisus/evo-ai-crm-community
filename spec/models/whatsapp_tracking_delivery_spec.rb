@@ -46,6 +46,7 @@ RSpec.describe WhatsappTrackingDelivery do
     delivery = described_class.enqueue!(**attributes.merge(occurred_at: 7.days.ago))
     expect(delivery.claim).to be_nil
     expect(delivery.reload.status).to eq('expired')
+    expect(delivery.event).not_to have_key('user_data')
     expect(described_class.enqueue!(**attributes).id).to eq(delivery.id)
   end
 

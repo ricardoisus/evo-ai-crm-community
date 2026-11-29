@@ -10,7 +10,7 @@ class CraTrackingAdMatch < ApplicationRecord
     return unless signal['tracking_click_verified'] == true && WhatsappTracking::CraAdClient::ID.match?(signal['source_id'])
 
     transaction(requires_new: true) do
-      ad = CraTrackingAd.create_or_find_by!(ad_id: signal['source_id']) { |row| row.next_attempt_at = Time.current }
+      ad = CraTrackingAd.referenced!(signal['source_id'])
       create_or_find_by!(scope_event_id: event.id) { |row| row.ad = ad }
     end
   rescue ActiveRecord::ActiveRecordError
@@ -18,6 +18,14 @@ class CraTrackingAdMatch < ApplicationRecord
   end
 
   def project!
+    project_once
+    # Back of the queue, so one that cannot be projected yet does not hold the others.
+    touch unless projected_at
+  end
+
+  private
+
+  def project_once
     with_lock do
       next if projected_at || ad.status != 'resolved'
 
@@ -33,8 +41,6 @@ class CraTrackingAdMatch < ApplicationRecord
       update!(projected_at: Time.current)
     end
   end
-
-  private
 
   def project_enrichment(event, rule, phone, previous)
     signal = event.signal

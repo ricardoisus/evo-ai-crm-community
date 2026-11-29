@@ -6,6 +6,7 @@ class WhatsappTrackingRule < ApplicationRecord
   OPERATORS = %w[exact contains starts_with].freeze
   MODES = %w[test production].freeze
   FIELDS = %w[trigger frequency filters text event_name destination_id mode].freeze
+  STANDARD_EVENTS = %w[Lead LeadSubmitted QualifiedLead].freeze
   # Messages reach the operator as written: no attribute names or internal keys.
   LABELS = { 'trigger' => 'Gatilho', 'frequency' => 'Frequência', 'event_name' => 'Evento Meta',
              'destination_id' => 'Destino Meta', 'mode' => 'Modo', 'stage_id' => 'Etapa de destino' }.freeze
@@ -34,15 +35,24 @@ class WhatsappTrackingRule < ApplicationRecord
   def simulate(event)
     return :missing_trigger unless draft['trigger']
 
-    input = event.merge('account_id' => inbox_id, 'inbox_id' => inbox_id)
-    result = WhatsappTracking::RuleMatcher.new(draft.merge('account_id' => inbox_id), input).result
+    result = matcher(event).result
     return result unless result == :matched
     return :incomplete_draft unless destination
 
     reachable?(event['origin']) ? result : :destination_mismatch
   end
 
+  # Which of the saved filters the example event does not satisfy.
+  def failed_filters(event)
+    matcher(event).failed_filters
+  end
+
   private
+
+  def matcher(event)
+    input = event.merge('account_id' => inbox_id, 'inbox_id' => inbox_id)
+    WhatsappTracking::RuleMatcher.new(draft.merge('account_id' => inbox_id), input)
+  end
 
   def destination
     WhatsappTrackingDestination.find_by(id: draft['destination_id'], inbox_id: inbox_id)
@@ -76,9 +86,18 @@ class WhatsappTrackingRule < ApplicationRecord
     if draft.key?('event_name') && (!draft['event_name'].is_a?(String) || !WhatsappTracking::MetaEvent::EVENT_NAME.match?(draft['event_name']))
       errors.add(:base, 'Evento Meta inválido: comece com letra e use apenas letras, números e _.')
     end
+    validate_event_spelling
     validate_filters if draft.key?('filters')
     validate_text if draft.key?('text')
     validate_destination if draft.key?('destination_id')
+  end
+
+  # Meta matches names exactly, so a miscapitalised standard event would be
+  # sent as an unrelated custom one.
+  def validate_event_spelling
+    name = draft['event_name'].to_s
+    standard = STANDARD_EVENTS.find { |event| event.casecmp?(name) }
+    errors.add(:base, "Escreva o Evento Meta exatamente assim: #{standard}.") if standard && standard != name
   end
 
   def validate_choice(key, choices)

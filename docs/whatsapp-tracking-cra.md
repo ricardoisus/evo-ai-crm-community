@@ -10,6 +10,10 @@ Credencial Meta recusada (expirada ou sem permissão) deixa a conversão em `con
 
 A tela e a API atendem somente a caixa anexada à instância CRA. A publicação recusa combinações que nunca disparariam (origem, evento e dataset incompatíveis). O histórico registra ID do evento, origem, regra, etapa e horário do evento.
 
+`QualifiedLead` usa a primeira prova disponível do contato: o enriquecimento aplicado da aquisição, o sinal da própria aquisição ou o das mensagens recebidas, nesta ordem. Os recibos importados do legado impedem novo envio do mesmo contato.
+
+Passados os sete dias, nenhuma entrega é enviada e todas perdem os dados pessoais, mantendo a identidade de deduplicação. Estado do site, eventos e recibos de entrada seguem os prazos do sistema anterior. Números que não contam como lead vão em `WHATSAPP_TRACKING_CRA_IGNORED_PHONES` (separados por vírgula, no web e no Sidekiq, fora de arquivos versionados).
+
 A atribuição web usa o marcador existente e o consentimento vigente. O clique CTWA usa o identificador entregue pelo provedor. O módulo usa a mesma chave de deduplicação e o mesmo cálculo do ID da conversão que o legado. A configuração por caixa tem rascunho e publicação independentes. Os recibos mostram resultado e códigos numéricos da Meta.
 
 ## Preparação e observação

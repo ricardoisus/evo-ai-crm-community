@@ -77,6 +77,30 @@ RSpec.describe Webhooks::EvolutionAttachedJob, 'native tracking capture' do
     expect(WhatsappTrackingDelivery.sole).to have_attributes(status: 'observed')
   end
 
+  it 'reads the click when the provider splits the context between the envelope and the message' do
+    publish('message_received', 'LeadSubmitted', 'ctwa', ctwa_destination)
+
+    ingest(event: 'messages.upsert', data: {
+             key: { id: 'split-context', fromMe: false, remoteJid: '15550000002@s.whatsapp.net' }, pushName: 'Contato sintético',
+             contextInfo: { expiration: 0 }, messageTimestamp: Time.current.to_i,
+             message: { extendedTextMessage: { text: 'Synthetic', contextInfo: { externalAdReply: { ctwaClid: 'synthetic_click' } } } }
+           })
+
+    expect(WhatsappTrackingDelivery.sole.event).to include('event_name' => 'LeadSubmitted')
+  end
+
+  it 'does not track a number configured as ignored, while keeping its messages' do
+    stub_const('ENV', ENV.to_h.merge('WHATSAPP_TRACKING_CRA_IGNORED_PHONES' => '+1 555 000 0002, 5500000000000'))
+    publish('message_received', 'LeadSubmitted', 'ctwa', ctwa_destination)
+
+    whatsapp_message(context: { externalAdReply: { ctwaClid: 'synthetic_click' } })
+    whatsapp_message(text: "Synthetic#{marker(visitor_id)}")
+
+    expect(inbox.messages.count).to eq(2)
+    expect(WhatsappTrackingDelivery.count).to eq(0)
+    expect(CraTrackingCandidate.count).to eq(0)
+  end
+
   it 'keeps history from before the attachment out of tracking' do
     publish('message_received', 'LeadSubmitted', 'ctwa', ctwa_destination)
 
@@ -102,6 +126,151 @@ RSpec.describe Webhooks::EvolutionAttachedJob, 'native tracking capture' do
     whatsapp_message(text: "Synthetic#{marker(visitor_id)}")
 
     expect(inbox.messages.count).to eq(1)
+  end
+
+  describe 'QualifiedLead when the card enters the stage' do
+    let(:rule) { LeadAutomationRule.find_by!(acquisition_scope_key: 'client:cra') }
+    let(:pipeline) { Pipeline.find(rule.pipeline_id) }
+    let(:qualified_stage) { pipeline.pipeline_stages.create!(name: 'Pré-Qualificado', position: 9) }
+    let(:click) { { externalAdReply: { ctwaClid: 'synthetic_click', sourceId: '123', sourceType: 'ad' } } }
+    let(:ad_only) { { externalAdReply: { sourceId: '456', sourceType: 'ad' } } }
+
+    before do
+      publish_qualified('ctwa', ctwa_destination)
+      publish_qualified('chat', web_destination)
+    end
+
+    it 'qualifies a click captured since tracking was installed' do
+      whatsapp_message(context: click)
+
+      qualify
+
+      expect(qualified_events).to eq(['business_messaging'])
+    end
+
+    it 'qualifies an acquisition older than tracking, proven by its applied enrichment' do
+      before_tracking { whatsapp_message(id: 'synthetic-first', context: click) }
+      enrich('ctwa', 'ctwa_clid' => 'synthetic_click', 'source_id' => '123')
+
+      qualify
+
+      expect(LeadAcquisitionEnrichment.sole.status).to eq('applied')
+      expect(qualified_events).to eq(['business_messaging'])
+    end
+
+    it 'qualifies an ad referral without click older than tracking, proven by the legacy chat enrichment' do
+      before_tracking { whatsapp_message(id: 'synthetic-first', context: ad_only) }
+      enrich('chat', 'source_id' => '456')
+
+      qualify
+
+      expect(LeadAcquisitionEnrichment.sole.status).to eq('review')
+      expect(qualified_events).to eq(['chat'])
+    end
+
+    it 'ignores a quarantined enrichment that does not match the message it names' do
+      before_tracking { whatsapp_message(id: 'synthetic-first', context: ad_only) }
+      enrich('chat', 'source_id' => '999')
+
+      qualify
+
+      expect(qualified_events).to be_empty
+    end
+
+    it 'qualifies a click that came after an organic first contact' do
+      whatsapp_message(text: 'Synthetic organic')
+      whatsapp_message(context: click)
+
+      qualify
+
+      expect(LeadAcquisitionScopeEvent.sole.source).to eq('none')
+      expect(qualified_events).to eq(['business_messaging'])
+    end
+
+    it 'qualifies a resolved ad referral that came after an organic first contact' do
+      whatsapp_message(text: 'Synthetic organic')
+      whatsapp_message(context: ad_only)
+      CraTrackingAd.sole.update!(status: 'resolved')
+
+      qualify
+
+      expect(qualified_events).to eq(['chat'])
+    end
+
+    it 'does not qualify a contact without any acquisition proof' do
+      whatsapp_message(text: 'Synthetic organic')
+      before_tracking { whatsapp_message(context: click) }
+
+      qualify
+
+      expect(qualified_events).to be_empty
+    end
+
+    it 'does not send again a QualifiedLead already delivered by the legacy sender' do
+      stub_const('ENV', ENV.to_h.merge('WHATSAPP_TRACKING_DELIVERY_ENABLED' => 'true',
+                                       'WHATSAPP_TRACKING_DELIVERY_INBOX_IDS' => inbox.id,
+                                       'WHATSAPP_TRACKING_CRA_PRODUCTION_OWNER_INBOX_ID' => inbox.id))
+      WhatsappTrackingRule.where(inbox: inbox).find_each do |record|
+        record.update!(draft: record.draft.merge('mode' => 'production'))
+        record.publish!
+      end
+      whatsapp_message(context: click)
+      contact_key = OpenSSL::HMAC.hexdigest('SHA256', 'synthetic-dedup-secret', '15550000002')
+      WhatsappTracking::CraMetaReceiptImport.new(inbox: inbox).call(
+        [{ 'event_id' => Digest::SHA256.hexdigest("cra:v1:qualified:#{contact_key}"), 'event_name' => 'QualifiedLead',
+           'action_source' => 'business_messaging', 'status' => 'sent', 'occurred_at' => 1.day.ago.iso8601(6),
+           'receipt_at' => 1.day.ago.iso8601(6), 'attempts' => 1, 'http_status' => 200 }], commit: true
+      )
+
+      expect { qualify }.not_to change(WhatsappTrackingDelivery, :count)
+
+      expect(WhatsappTrackingDelivery.sole).to have_attributes(mode: 'production', status: 'accepted')
+      expect(enqueued_jobs.pluck(:job)).not_to include(WhatsappTracking::DeliverJob)
+    end
+
+    def qualified_events
+      WhatsappTrackingDelivery.where("event ->> 'event_name' = 'QualifiedLead'").map { |row| row.event['action_source'] }
+    end
+
+    # Data written before the module was installed: no capture and none of the
+    # flags the extractor only started to record with it.
+    def before_tracking
+      previous = ENV.to_h
+      stub_const('ENV', previous.merge('WHATSAPP_TRACKING_OBSERVE_INBOX_IDS' => ''))
+      yield
+      stub_const('ENV', previous)
+      flags = %w[tracking_click_verified tracking_ad_referral]
+      inbox.messages.reload.each do |message|
+        stored = message.content_attributes['lead_acquisition']
+        next unless stored
+
+        message.update_columns(content_attributes: message.content_attributes.merge('lead_acquisition' => stored.except(*flags)))
+      end
+      LeadAcquisitionScopeEvent.find_each { |event| event.update_columns(signal: event.signal.except(*flags)) }
+    end
+
+    def enrich(source, attributes)
+      event = LeadAcquisitionScopeEvent.sole
+      payload = { 'version' => 1, 'revision' => 1, 'acquisition_id' => SecureRandom.uuid, 'source' => source,
+                  'instance_id' => LeadAutomations::CraAcquisition::INSTANCE_ID, 'phone_number' => '+15550000002',
+                  'provider_message_id' => 'synthetic-first', 'occurred_at' => event.occurred_at.iso8601(6) }.merge(attributes)
+      LeadAutomations::ReceiveEnrichment.call(rule, payload)
+      LeadAutomations::ReconcileEnrichment.call(LeadAcquisitionEnrichment.sole.id)
+    end
+
+    def qualify
+      conversation = inbox.conversations.sole
+      item = PipelineItem.find_by(pipeline_id: pipeline.id) ||
+             PipelineItem.create!(pipeline: pipeline, pipeline_stage_id: rule.pipeline_stage_id, conversation: conversation)
+      item.update!(pipeline_stage: qualified_stage)
+    end
+
+    def publish_qualified(origin, target)
+      WhatsappTrackingRule.create!(inbox: inbox, name: "qualified #{origin}", draft: {
+                                     trigger: 'stage_entered', event_name: 'QualifiedLead', mode: 'test', frequency: 'contact',
+                                     destination_id: target.id, filters: { origin: origin, stage_id: qualified_stage.id }
+                                   }).publish!
+    end
   end
 
   def whatsapp_message(id: SecureRandom.hex(8), from_me: false, text: 'Synthetic', context: nil, timestamp: Time.current.to_i)

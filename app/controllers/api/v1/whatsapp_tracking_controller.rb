@@ -30,7 +30,7 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
 
   def rules
     items = inbox_rules.order(created_at: :desc, id: :desc).map { |rule| rule_data(rule) }
-    success_response(data: items, meta: { runtime_mode: runtime_mode })
+    success_response(data: items, meta: { runtime_mode: runtime_mode, last_match_at: last_match_at })
   end
 
   def create_rule
@@ -54,7 +54,10 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
     event = params.require(:event).permit(:trigger, :pipeline_id, :stage_id, :from_stage_id, :origin,
                                          :message_type, :private, :imported, :confirmed, :text).to_h.reject { |_, value| value == '' }
     event['trigger'] ||= @rule.draft['trigger']
-    success_response(data: { result: @rule.simulate(event) })
+    result = @rule.simulate(event)
+    data = { result: result }
+    data[:failed_filters] = @rule.failed_filters(event) if result == :filter_mismatch
+    success_response(data: data)
   end
 
   def destinations
@@ -75,7 +78,7 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
   def history
     response.headers['Cache-Control'] = 'no-store'
     scope = WhatsappTrackingDelivery.where(inbox_id: @inbox.id).includes(:receipts).order(created_at: :desc, id: :desc)
-    %i[status mode dataset_id].each { |key| scope = scope.where(key => params[key]) if params[key].is_a?(String) }
+    scope = filtered_history(scope)
     page = (Integer(params[:page], exception: false) || 1).clamp(1, 100_000)
     per_page = 25
     records = scope.offset((page - 1) * per_page).limit(per_page)
@@ -100,6 +103,36 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
     return 'observation' if WhatsappTracking::DeliveryMode.capture_inbox_ids.include?(@inbox.id)
 
     'disabled'
+  end
+
+  def filtered_history(scope)
+    %i[status mode dataset_id].each { |key| scope = scope.where(key => params[key]) if params[key].is_a?(String) }
+    scope = scope.where("event ->> 'event_name' = ?", params[:event_name]) if params[:event_name].is_a?(String)
+    if params[:origin].is_a?(String)
+      source = params[:origin] == 'ctwa' ? 'business_messaging' : params[:origin]
+      scope = scope.where("event ->> 'action_source' = ?", source)
+    end
+    within_period(scope)
+  end
+
+  # The period refers to the event time, which is what identifies a conversion.
+  def within_period(scope)
+    { from: '>=', to: '<=' }.each do |key, operator|
+      time = time_param(key)
+      scope = scope.where("(event ->> 'event_time')::bigint #{operator} ?", time.to_i) if time
+    end
+    scope
+  end
+
+  def time_param(key)
+    Time.iso8601(params[key]) if params[key].is_a?(String)
+  rescue ArgumentError
+    nil
+  end
+
+  # Tells whether the capture is alive; imported receipts have no rule.
+  def last_match_at
+    WhatsappTrackingDelivery.where(inbox_id: @inbox.id).where.not(rule_name: nil).maximum(:created_at)&.utc&.iso8601
   end
 
   def require_admin
@@ -163,6 +196,7 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
       'event_name' => delivery.event['event_name'],
       'event_time' => delivery.event['event_time'] && Time.at(delivery.event['event_time']).utc.iso8601,
       'origin' => delivery.event['action_source'] == 'business_messaging' ? 'ctwa' : delivery.event['action_source'],
+      'retryable' => delivery.retryable_manually?,
       'trigger' => delivery.rule_trigger, 'stage_name' => stages[delivery.stage_id],
       'receipts' => delivery.receipts.sort_by(&:attempt_number).map do |receipt|
         receipt.attributes.slice('attempt_number', 'status', 'http_status', 'error_code', 'error_subcode', 'created_at')
