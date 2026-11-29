@@ -65,7 +65,8 @@ module LeadAutomations
         values = { 'source' => p['source'], 'inbox_id' => event.signal['inbox_id'], 'instance_id' => p['instance_id'],
                    'acquired_at' => event.occurred_at.iso8601(6), 'acquisition_id' => acquisition }
         %w[source_id source_url headline].each { |k| values[k] = p[k] }
-        r = p['resolution'] || {}
+        # The click signals are known at ingress, before the ad resolves.
+        r = (p['click'] || {}).merge(p['resolution'] || {})
         %w[ad_id ad_name adset_id adset_name campaign_id campaign_name placement placement_source campaign_objective adset_destination adset_goal ad_status
            creative_id creative_name creative_type creative_link platforms device_os click_app click_delay_seconds media_type].each { |k| values[k] = r[k] }
         if p['source'] == 'ctwa'

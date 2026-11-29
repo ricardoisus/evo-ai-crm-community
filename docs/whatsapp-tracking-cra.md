@@ -14,7 +14,16 @@ A tela e a API atendem somente a caixa anexada à instância CRA. A publicação
 
 Passados os sete dias, nenhuma entrega é enviada e todas perdem os dados pessoais, mantendo a identidade de deduplicação. Estado do site, eventos e recibos de entrada seguem os prazos do sistema anterior. Números que não contam como lead vão em `WHATSAPP_TRACKING_CRA_IGNORED_PHONES` (separados por vírgula, no web e no Sidekiq, fora de arquivos versionados).
 
-A atribuição web usa o marcador existente e o consentimento vigente. O clique CTWA usa o identificador entregue pelo provedor. O módulo usa a mesma chave de deduplicação e o mesmo cálculo do ID da conversão que o legado. A configuração por caixa tem rascunho e publicação independentes. Os recibos mostram resultado e códigos numéricos da Meta.
+A atribuição web usa o marcador existente e o consentimento vigente. O clique CTWA usa o identificador entregue pelo provedor em `ctwaClid`; `ctwaPayload` e `conversionData` não são identificadores de clique. O módulo usa a mesma chave de deduplicação e o mesmo cálculo do ID da conversão que o legado. A configuração por caixa tem rascunho e publicação independentes. Os recibos mostram resultado e códigos numéricos da Meta.
+
+## Enriquecimento dos cards
+
+O card é preenchido pelo próprio CRM, sem enriquecimento enviado de fora:
+
+- Em referência de anúncio, dispositivo, app do clique, segundos do clique à mensagem e formato do anúncio entram já na criação do card, antes da resolução, e permanecem nas projeções seguintes.
+- A resolução do anúncio é consultada de novo a cada 24 horas. O anúncio continua resolvido enquanto isso e, se a consulta falhar, mantém os últimos nomes. Quando algo muda, os cards ligados ao anúncio são projetados outra vez.
+- Um clique CTWA que também traz o marcador da jornada do site recebe somente as UTMs dessa jornada, enquanto houver consentimento de publicidade, na criação do card e na projeção do anúncio.
+- A projeção da resolução nos cards só roda para a caixa em produção. `cra_acquisition_id` de card novo é o ID da aquisição nativa; card já enriquecido pelo legado mantém o ID que tinha.
 
 ## Preparação e observação
 
@@ -26,13 +35,22 @@ A atribuição web usa o marcador existente e o consentimento vigente. O clique 
 
 ## Virada
 
-1. Verifique profundidade e consumidores das filas dedicadas `cra.site.ingest` e `cra.messages.upsert`, além do estado de `cra.meta_outbox`, `cra.crm_outbox`, `cra.inbound` e `cra.ad_cache`. Identifique pendências elegíveis e preserve as filas e as tabelas existentes.
-2. Capture os recibos e o estado do site em transações somente leitura imediatamente antes da virada. Rode os importadores em ensaio. Confira que entregas aceitas, entregas incertas e leases abertos aparecem nas contagens. Leases do legado importados ficam incertos. Não repita uma entrega incerta apenas por ausência no painel Meta.
-3. Alterne o destino da borda para o Evo no ponto de transferência de tráfego e desative os consumidores da CRA somente após drenar ou reconciliar as pendências. Trate separadamente a fila do site, o consumidor das mensagens e os cronogramas CAPI e CRM. Preserve a configuração de origem e uma cópia dos estados de controle.
-4. Atualize os snapshots após a última rodada do legado, então aplique `whatsapp_tracking:import_cra_website` e `whatsapp_tracking:import_cra_meta_receipts` com `WHATSAPP_TRACKING_COMMIT_WEBSITE=true` e `WHATSAPP_TRACKING_COMMIT_RECEIPTS=true`, respectivamente. Envie os JSON pelo stdin com permissão restrita. Informe a caixa CRA ao importador de recibos. Compare as contagens com o exportador e descarte os arquivos temporários.
-5. Defina `WHATSAPP_TRACKING_CRA_SITE_RULE_ID` com a regra ativa da caixa e altere `WHATSAPP_TRACKING_CRA_SITE_MODE` para `native`. Quando o n8n da CRA terminar de emitir, autorize somente a caixa CRA em `WHATSAPP_TRACKING_DELIVERY_INBOX_IDS` e `WHATSAPP_TRACKING_CRA_PRODUCTION_OWNER_INBOX_ID`, então defina `WHATSAPP_TRACKING_DELIVERY_ENABLED=true`.
-6. Acompanhe a profundidade e os recibos do Evo, a saúde do web e do Sidekiq, o isolamento da Vetorial e o primeiro lead de cada origem. Examine divergências com o mesmo ID antes de reprocessar.
+A virada tira o n8n do caminho do tracking inteiro: captura, atribuição, envio à Meta, entrada do site, resolução de anúncios e enriquecimento dos cards. Em cada momento há um único emissor.
+
+Antes de começar, reproduza o histórico sem entrega (transações revertidas, HTTP e filas bloqueados) e compare com o legado a extração dos sinais, os envios aceitos e os dados dos cards. Explique cada divergência. O serviço web precisa estar com healthcheck implantado antes de receber a borda do site.
+
+1. Verifique profundidade e consumidores das filas dedicadas `cra.site.ingest` e `cra.messages.upsert`, além do estado de `cra.meta_outbox`, `cra.crm_outbox`, `cra.inbound` e `cra.ad_cache`. Identifique pendências elegíveis e preserve as filas e as tabelas existentes. Faça backup dos fluxos e dos estados de controle.
+2. Capture os recibos e o estado do site em transações somente leitura. Rode os importadores em ensaio. Confira que entregas aceitas, entregas incertas e leases abertos aparecem nas contagens. Leases do legado importados ficam incertos. Não repita uma entrega incerta apenas por ausência no painel Meta.
+3. Drene `cra.crm_outbox` até não restar item pendente, em nova tentativa ou com lease. Então feche as travas do legado: `meta_enabled`, `crm_enabled` e `resolver_enabled` em `false`.
+4. Alterne o destino da borda para o Evo. Trate separadamente a fila do site, o consumidor das mensagens e os cronogramas, e desative um consumidor somente depois de drenar ou reconciliar o que ele tem.
+5. Atualize os snapshots após a última rodada do legado, então aplique `whatsapp_tracking:import_cra_website` e `whatsapp_tracking:import_cra_meta_receipts` com `WHATSAPP_TRACKING_COMMIT_WEBSITE=true` e `WHATSAPP_TRACKING_COMMIT_RECEIPTS=true`, respectivamente. Envie os JSON pelo stdin com permissão restrita. Informe a caixa CRA ao importador de recibos. Compare as contagens com o exportador e descarte os arquivos temporários.
+6. Defina `WHATSAPP_TRACKING_CRA_SITE_RULE_ID` com a regra ativa da caixa e altere `WHATSAPP_TRACKING_CRA_SITE_MODE` para `native`. Com o n8n da CRA sem emitir, autorize somente a caixa CRA em `WHATSAPP_TRACKING_DELIVERY_INBOX_IDS` e `WHATSAPP_TRACKING_CRA_PRODUCTION_OWNER_INBOX_ID`, então defina `WHATSAPP_TRACKING_DELIVERY_ENABLED=true`. A partir daí as resoluções ligadas durante a observação também são projetadas nos cards.
+7. Acompanhe a profundidade e os recibos do Evo, a saúde do web e do Sidekiq, o isolamento da Vetorial e o primeiro lead de cada origem. Confira em um card novo de anúncio a campanha, o dispositivo, o app, o atraso e o formato preenchidos pelo Evo. Examine divergências com o mesmo ID antes de reprocessar.
+8. Conferidos os envios e a entrada do site, desative os fluxos do resolvedor de anúncios, da entrada do site e da fila do site (com a fila vazia e a borda no Evo) e os emissores CAPI e `QualifiedLead` do fluxo de ingestão. Não espere a janela de sete dias do legado.
+9. O consumidor das mensagens fica apenas como sombra até haver tráfego real conferido. Depois, desligue primeiro a publicação RabbitMQ da instância CRA na Evolution, deixe a fila esvaziar e então desative o consumidor. Permanece somente a manutenção, que aplica a retenção ao arquivo legado.
+
+Sem tráfego no momento da virada, registre que ela foi executada e que a entrega não foi verificada.
 
 ## Reversão
 
-Retire o proprietário de produção do Evo antes de restaurar emissores legados. Reconcilie recibos aceitos e tentativas incertas do Evo por ID na trilha do legado antes de permitir novo envio. Volte o endpoint da borda e os consumidores CRA somente após comprovar que o Evo terminou ou reteve os trabalhos em voo. Preserve bancos, versões, filas e históricos para a retomada.
+Retire o proprietário de produção do Evo antes de restaurar emissores legados. Reconcilie recibos aceitos e tentativas incertas do Evo por ID na trilha do legado antes de permitir novo envio. Volte o endpoint da borda e os consumidores CRA somente após comprovar que o Evo terminou ou reteve os trabalhos em voo: reative os fluxos pelo backup, restaure `crm_enabled`, `resolver_enabled` e `meta_enabled` e religue a publicação RabbitMQ da instância. O legado não qualifica cards que receberam o ID de aquisição nativo; registre quais são. Preserve bancos, versões, filas e históricos para a retomada.

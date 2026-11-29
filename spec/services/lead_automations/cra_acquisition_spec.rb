@@ -158,14 +158,12 @@ RSpec.describe 'CRA scoped acquisition' do
     expect(pipeline.pipeline_items.count).to eq(0)
   end
 
-  it 'decodes base64url CTWA without persisting the encoded wrapper' do
+  it 'takes no click ID from the encoded wrapper and does not persist it' do
     r = raw(click: nil)
-    clid = 'Af' + 'aB_9' * 30
-    r['contextInfo']['conversionData'] = Base64.urlsafe_encode64(clid, padding: false)
+    r['contextInfo']['conversionData'] = Base64.urlsafe_encode64('Af' + 'aB_9' * 30, padding: false)
     e = ingest(r)
-    expect(e.source).to eq('ctwa')
-    expect(e.signal['ctwa_clid']).to eq(clid)
-    expect(e.signal).not_to have_key('conversionData')
+    expect(e.source).to eq('none')
+    expect(e.signal).not_to include('ctwa_clid', 'conversionData')
   end
 
   it 'turns CRA off without falling through to the legacy event' do
