@@ -22,7 +22,7 @@ class CraTrackingCandidate < ApplicationRecord
         visitor = CraTrackingSiteVisitor.find_by(visitor_key: key)
         next if visitor&.revoked_at && visitor.expires_at > Time.current
       else
-        CraTrackingAd.create_or_find_by!(ad_id: ad_id) { |ad| ad.next_attempt_at = Time.current }
+        CraTrackingAd.referenced!(ad_id)
       end
 
       create_or_find_by!(message_id: message.id) do |candidate|
