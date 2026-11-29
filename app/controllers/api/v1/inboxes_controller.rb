@@ -414,6 +414,12 @@ module Api
         end
 
         def destroy
+          if @inbox.channel.try(:evolution_attached?)
+            return error_response(ApiErrorCodes::VALIDATION_ERROR,
+                                  'Use a remoção do webhook; preserve a caixa e a instância anexada',
+                                  status: :unprocessable_entity)
+          end
+
           ::DeleteObjectJob.perform_later(@inbox, Current.user, request.ip) if @inbox.present?
           success_response(
             data: { id: @inbox.id },
