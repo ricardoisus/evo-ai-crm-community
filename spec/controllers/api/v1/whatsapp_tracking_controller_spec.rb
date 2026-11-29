@@ -133,6 +133,22 @@ RSpec.describe Api::V1::WhatsappTrackingController, type: :controller do
                                                          'event_time' => occurred_at.utc.iso8601)
   end
 
+  it 'says whether each delivery still accepts a manual retry' do
+    states = { 'configuration_error' => 1.hour.ago, 'exhausted' => 8.days.ago, 'observed' => 1.hour.ago }
+    states.each_with_index do |(status, occurred_at), index|
+      WhatsappTrackingDelivery.enqueue!(
+        inbox_id: inbox.id, dataset_id: '123', credential_ref: 'WHATSAPP_TRACKING_META_TEST_TOKEN', event_name: 'Lead',
+        event_id: index.to_s.rjust(64, '0'), occurred_at: occurred_at,
+        attribution: { action_source: 'chat', ads_consent: true, phone: '+5511999999999' }
+      ).update!(status: status)
+    end
+
+    get :history, params: { inbox_id: inbox.id }, as: :json
+
+    retryable = response.parsed_body['data'].to_h { |row| [row['status'], row['retryable']] }
+    expect(retryable).to eq('configuration_error' => true, 'exhausted' => false, 'observed' => false)
+  end
+
   def whatsapp_inbox(phone, instance: LeadAutomations::CraAcquisition::INSTANCE_ID)
     channel = Channel::Whatsapp.create!(provider: 'evolution', phone_number: phone,
                                         provider_config: { instance_name: 'Tracking', attached_instance_id: instance })

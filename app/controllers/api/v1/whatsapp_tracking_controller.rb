@@ -163,6 +163,7 @@ class Api::V1::WhatsappTrackingController < Api::V1::BaseController
       'event_name' => delivery.event['event_name'],
       'event_time' => delivery.event['event_time'] && Time.at(delivery.event['event_time']).utc.iso8601,
       'origin' => delivery.event['action_source'] == 'business_messaging' ? 'ctwa' : delivery.event['action_source'],
+      'retryable' => delivery.retryable_manually?,
       'trigger' => delivery.rule_trigger, 'stage_name' => stages[delivery.stage_id],
       'receipts' => delivery.receipts.sort_by(&:attempt_number).map do |receipt|
         receipt.attributes.slice('attempt_number', 'status', 'http_status', 'error_code', 'error_subcode', 'created_at')
