@@ -86,7 +86,8 @@ module LeadAutomations
 
     def initial_payload(event)
       a = event.signal['acquisition'] || {}
-      event.signal.merge(a.slice('visitor_id', 'first_touch', 'last_touch')).merge(
+      journey = event.source == 'ctwa' ? WhatsappTracking::CraAdTouch.call(event.signal) : {}
+      event.signal.merge(a.slice('visitor_id', 'first_touch', 'last_touch'), journey).merge(
         'source' => event.source == 'domain' ? 'website' : event.source,
         'occurred_at' => event.occurred_at.iso8601(6),
         'consent' => a.present? ? { 'basis' => a['consent_basis'], 'version' => a['consent_version'], 'at' => a['consent_at'], 'analytics' => a['analytics'], 'ads' => a['ads'] } : nil)

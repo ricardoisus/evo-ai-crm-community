@@ -47,11 +47,12 @@ class CraTrackingAdMatch < ApplicationRecord
     base = signal.slice('provider_message_id', 'ctwa_clid', 'source_id', 'source_url', 'headline')
     return false if previous && previous.payload['provider_message_id'] != base['provider_message_id']
 
-    payload = base.merge('version' => 1, 'revision' => previous ? previous.revision + 1 : 1,
+    resolution = signal.fetch('click', {}).merge(ad.resolution, 'status' => 'resolved', 'resolved_at' => ad.resolved_at.iso8601(6))
+    payload = base.merge(WhatsappTracking::CraAdTouch.call(signal),
+                         'version' => 1, 'revision' => previous ? previous.revision + 1 : 1,
                          'acquisition_id' => previous&.acquisition_id || event.id, 'source' => 'ctwa',
                          'instance_id' => LeadAutomations::CraAcquisition::INSTANCE_ID, 'phone_number' => phone,
-                         'occurred_at' => event.occurred_at.iso8601(6),
-                         'resolution' => ad.resolution.merge('status' => 'resolved', 'resolved_at' => ad.resolved_at.iso8601(6)))
+                         'occurred_at' => event.occurred_at.iso8601(6), 'resolution' => resolution)
     result = LeadAutomations::ReceiveEnrichment.call(rule, payload)
     %i[accepted duplicate].include?(result)
   end
