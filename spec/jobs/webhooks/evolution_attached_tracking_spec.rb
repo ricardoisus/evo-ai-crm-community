@@ -77,6 +77,30 @@ RSpec.describe Webhooks::EvolutionAttachedJob, 'native tracking capture' do
     expect(WhatsappTrackingDelivery.sole).to have_attributes(status: 'observed')
   end
 
+  it 'reads the click when the provider splits the context between the envelope and the message' do
+    publish('message_received', 'LeadSubmitted', 'ctwa', ctwa_destination)
+
+    ingest(event: 'messages.upsert', data: {
+             key: { id: 'split-context', fromMe: false, remoteJid: '15550000002@s.whatsapp.net' }, pushName: 'Contato sintético',
+             contextInfo: { expiration: 0 }, messageTimestamp: Time.current.to_i,
+             message: { extendedTextMessage: { text: 'Synthetic', contextInfo: { externalAdReply: { ctwaClid: 'synthetic_click' } } } }
+           })
+
+    expect(WhatsappTrackingDelivery.sole.event).to include('event_name' => 'LeadSubmitted')
+  end
+
+  it 'does not track a number configured as ignored, while keeping its messages' do
+    stub_const('ENV', ENV.to_h.merge('WHATSAPP_TRACKING_CRA_IGNORED_PHONES' => '+1 555 000 0002, 5500000000000'))
+    publish('message_received', 'LeadSubmitted', 'ctwa', ctwa_destination)
+
+    whatsapp_message(context: { externalAdReply: { ctwaClid: 'synthetic_click' } })
+    whatsapp_message(text: "Synthetic#{marker(visitor_id)}")
+
+    expect(inbox.messages.count).to eq(2)
+    expect(WhatsappTrackingDelivery.count).to eq(0)
+    expect(CraTrackingCandidate.count).to eq(0)
+  end
+
   it 'keeps history from before the attachment out of tracking' do
     publish('message_received', 'LeadSubmitted', 'ctwa', ctwa_destination)
 

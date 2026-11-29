@@ -23,7 +23,7 @@ module WhatsappTracking
 
     def self.evaluate_message(message, reconciling)
       return unless message.inbox.whatsapp? && !message.private? && !history?(message) && !message.failed?
-      return unless message.source_id.present? && cra_inbox?(message.inbox)
+      return unless message.source_id.present? && cra_inbox?(message.inbox) && !ignored?(message.conversation.contact)
 
       trigger = if message.incoming? && (message.previously_new_record? || reconciling)
                   'message_received'
@@ -59,6 +59,13 @@ module WhatsappTracking
         inbox.channel&.provider_config&.dig('attached_instance_id') == LeadAutomations::CraAcquisition::INSTANCE_ID
     end
 
+    # Numbers the operation never counts as leads, kept out of the repository.
+    def self.ignored?(contact)
+      digits = contact&.phone_number.to_s.delete('^0-9')
+      ignored = ENV.fetch('WHATSAPP_TRACKING_CRA_IGNORED_PHONES', '').split(',').map { |phone| phone.delete('^0-9') }
+      digits.present? && ignored.include?(digits)
+    end
+
     def self.inbound_time(signal, fallback)
       Time.iso8601(signal['occurred_at'].to_s)
     rescue ArgumentError
@@ -88,7 +95,7 @@ module WhatsappTracking
     end
 
     def call(event)
-      return unless @contact && DeliveryMode.capture_inbox_ids.include?(@inbox_id)
+      return unless @contact && DeliveryMode.capture_inbox_ids.include?(@inbox_id) && !self.class.ignored?(@contact)
       return unless event.fetch('occurred_at').between?(7.days.ago, 1.minute.from_now)
 
       acquisition = cra_acquisition(event)
