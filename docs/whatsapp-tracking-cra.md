@@ -20,6 +20,7 @@ A atribuição web usa o marcador existente e o consentimento vigente. O clique 
 
 O card é preenchido pelo próprio CRM, sem enriquecimento enviado de fora:
 
+- ID, link e título do anúncio seguem as regras do legado: aceitam também `source_id`, `source_url` e `source_type`; o ID é numérico; o link só vale em HTTPS para fb.me, facebook.com e instagram.com, guardado sem query nem fragmento; título e nomes vão até 255 caracteres, não bytes.
 - Em referência de anúncio, dispositivo, app do clique, segundos do clique à mensagem e formato do anúncio entram já na criação do card, antes da resolução, e permanecem nas projeções seguintes.
 - A resolução do anúncio é consultada de novo a cada 24 horas. O anúncio continua resolvido enquanto isso e, se a consulta falhar, mantém os últimos nomes. Quando algo muda, os cards ligados ao anúncio são projetados outra vez.
 - Um clique CTWA que também traz o marcador da jornada do site recebe somente as UTMs dessa jornada, enquanto houver consentimento de publicidade, na criação do card e na projeção do anúncio.

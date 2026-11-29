@@ -62,4 +62,46 @@ RSpec.describe LeadAutomations::CraSignalExtractor do
 
     expect(result[:signal]).not_to have_key('click')
   end
+
+  # Same acceptance rules as the legacy normalizer (normalize.mjs), which these cards come from.
+  describe 'ad fields' do
+    def ad_signal(ad) = extract({ conversation: 'Synthetic' }, contextInfo: { externalAdReply: ad })[:signal]
+
+    it 'reads the snake case keys of an ad referral' do
+      signal = ad_signal(source_type: 'ad', source_id: '123', source_url: 'https://fb.me/abc')
+
+      expect(signal).to include('source_id' => '123', 'source_url' => 'https://fb.me/abc', 'tracking_ad_referral' => true)
+    end
+
+    it 'keeps only a numeric ad ID' do
+      expect(ad_signal(sourceType: 'ad', sourceId: 'abc')).not_to include('source_id', 'tracking_ad_referral')
+    end
+
+    it 'stores the ad link without query, fragment or default port' do
+      {
+        'https://fb.me/abc?utm=1#x' => 'https://fb.me/abc',
+        'https://WWW.Instagram.com:443/p/xyz/?igsh=1' => 'https://www.instagram.com/p/xyz/',
+        'https://facebook.com' => 'https://facebook.com/',
+        'https://fb.me/anúncio novo' => 'https://fb.me/an%C3%BAncio%20novo'
+      }.each { |input, stored| expect(ad_signal(sourceUrl: input)['source_url']).to eq(stored) }
+    end
+
+    it 'drops ad links outside the Meta hosts, without HTTPS or with credentials' do
+      ['https://example.com/a', 'https://evilfb.me/a', 'https://fb.me.evil.test/a', 'http://fb.me/a',
+       'https://user:secret@fb.me/a', 'not a url', '', 7].each do |input|
+        expect(ad_signal(sourceUrl: input)).not_to have_key('source_url')
+      end
+    end
+
+    it 'limits the title by characters, not bytes' do
+      title = 'ç' * 255
+
+      expect(ad_signal(title: title)['headline']).to eq(title)
+      expect(ad_signal(headline: title)['headline']).to eq(title)
+      expect(ad_signal(title: "#{title}ç")).not_to have_key('headline')
+      expect(ad_signal(title: '   ')).not_to have_key('headline')
+      # The legacy system counted UTF-16 units, so an emoji counts twice.
+      expect(ad_signal(title: '😀' * 128)).not_to have_key('headline')
+    end
+  end
 end

@@ -63,15 +63,18 @@ module LeadAutomations
       return false unless key == "#{p['acquisition_id']}:#{p['revision']}" && p['instance_id'] == INSTANCE_ID
       return false unless p['phone_number'].is_a?(String) && p['phone_number'].match?(/\A\+[1-9]\d{9,14}\z/) && %w[ctwa website chat].include?(p['source']) && time?(p['occurred_at'])
       return false if p['source'] == 'ctwa' && (!p['ctwa_clid'].is_a?(String) || p['ctwa_clid'].strip.empty?)
-      limits = { 'ctwa_clid' => 2000, 'source_id' => 30, 'source_url' => 2048, 'headline' => 255, 'provider_message_id' => 200 }
+      limits = { 'ctwa_clid' => 2000, 'source_id' => 30, 'source_url' => 2048, 'provider_message_id' => 200 }
       return false unless limits.all? { |k, max| !p.key?(k) || p[k].nil? || (p[k].is_a?(String) && p[k].bytesize <= max && !p[k].match?(/[\u0000-\u001f]/)) }
+      # Free text from Meta is limited by characters: accented names take more than one byte each.
+      title = p['headline']
+      return false unless title.nil? || (title.is_a?(String) && title.length <= 255 && !title.match?(/[\u0000-\u001f]/))
       return false if p['visitor_id'] && !VISITOR.match?(p['visitor_id'])
       return false if p['site_event_id'] && !UUID.match?(p['site_event_id'])
       return false if p['page_url'] && !Matcher.domain_url?(p['page_url'], HOST)
       return false unless %w[first_touch last_touch].all? { |k| !p.key?(k) || touch?(p[k]) }
       return false if p['consent'] && !consent?(p['consent'])
       r = p['resolution']
-      !r || (r.is_a?(Hash) && (r.keys - RESOLUTION_KEYS).empty? && r.values.all? { |v| v.nil? || (v.is_a?(String) && v.bytesize <= 255) })
+      !r || (r.is_a?(Hash) && (r.keys - RESOLUTION_KEYS).empty? && r.values.all? { |v| v.nil? || (v.is_a?(String) && v.length <= 255) })
     end
 
     def canonical(value)
