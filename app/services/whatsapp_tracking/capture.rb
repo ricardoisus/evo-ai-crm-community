@@ -92,14 +92,11 @@ module WhatsappTracking
       return unless event.fetch('occurred_at').between?(7.days.ago, 1.minute.from_now)
 
       acquisition = cra_acquisition(event)
-      source_proof = acquisition_proof(acquisition)
-      signal = event['signal'].presence || source_proof || acquisition&.signal || {}
       secret = ENV['WHATSAPP_TRACKING_CRA_DEDUP_SECRET']
       return false if secret.blank?
 
-      attribution = attribution_for(event, signal, acquisition, secret)
+      attribution = resolve_attribution(event, acquisition, secret)
       return false unless attribution
-      return false if event['trigger'] == 'stage_entered' && !source_proof && acquisition&.message_id.nil?
 
       facts = event.merge('account_id' => @inbox_id, 'inbox_id' => @inbox_id,
                           'origin' => attribution[:action_source] == 'business_messaging' ? 'ctwa' : attribution[:action_source])
@@ -111,6 +108,16 @@ module WhatsappTracking
     private_class_method :history?, :isolated, :evaluate_message, :evaluate_stage
 
     private
+
+    def resolve_attribution(event, acquisition, secret)
+      if event['trigger'] == 'stage_entered'
+        return CraStageAttribution.new(inbox_id: @inbox_id, contact: @contact, acquisition: acquisition)
+                                  .call { |signal| attribution_for(event, signal, acquisition, secret) }
+      end
+
+      signal = event['signal'].presence || acquisition_proof(acquisition) || acquisition&.signal || {}
+      attribution_for(event, signal, acquisition, secret)
+    end
 
     def rule_scope
       WhatsappTrackingRule.where(inbox_id: @inbox_id, active: true).where.not(published: nil)
@@ -185,7 +192,7 @@ module WhatsappTracking
       return if (event_name == 'Lead' && messaging) || (event_name == 'LeadSubmitted' && !messaging)
 
       qualified = event_name == 'QualifiedLead'
-      return if qualified && (event['trigger'] != 'stage_entered' || !acquisition)
+      return if qualified && event['trigger'] != 'stage_entered'
 
       conversion = CraConversion.new(dedup_secret: secret).attributes(
         phone: @contact.phone_number, occurred_at: event.fetch('occurred_at'), qualified: qualified, **attribution
