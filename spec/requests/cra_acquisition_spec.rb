@@ -59,6 +59,21 @@ RSpec.describe 'CRA authenticated contracts', type: :request do
     expect(Contact.count).to eq(0)
     expect(LeadAcquisitionEnrichment.count).to eq(0)
   end
+  it 'accepts accented titles and ad names up to 255 characters' do
+    p = { version: 1, acquisition_id: SecureRandom.uuid, revision: 1, phone_number: '+15550000009', instance_id: LeadAutomations::CraAcquisition::INSTANCE_ID,
+          source: 'website', occurred_at: Time.current.iso8601, headline: 'ç' * 255, resolution: { ad_name: 'ã' * 255 } }
+    send_enrichment = lambda do |body|
+      post "/public/lead_automation_rules/#{rule.id}/acquisitions", params: body, as: :json,
+           headers: { 'Authorization' => 'Bearer synthetic-enrichment', 'Idempotency-Key' => "#{body[:acquisition_id]}:1" }
+    end
+
+    send_enrichment.call(p)
+    expect(response).to have_http_status(:accepted)
+    send_enrichment.call(p.merge(acquisition_id: SecureRandom.uuid, headline: 'ç' * 256))
+    expect(response).to have_http_status(:bad_request)
+    send_enrichment.call(p.merge(acquisition_id: SecureRandom.uuid, resolution: { ad_name: 'ã' * 256 }))
+    expect(response).to have_http_status(:bad_request)
+  end
   it 'persists enrichment before ingress, waits for the event, uses its own token and refuses CORS' do
     p = { version: 1, acquisition_id: SecureRandom.uuid, revision: 1, phone_number: '+15550000009', instance_id: LeadAutomations::CraAcquisition::INSTANCE_ID,
       source: 'website', occurred_at: Time.current.iso8601, visitor_id: 'aa' * 24, first_touch: { utm_source: 'MetaAds' } }

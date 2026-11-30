@@ -3,6 +3,7 @@ module LeadAutomations
     DEVICES = %w[android ios web desktop].freeze
     CLICK_APP = /\A[a-z_]{1,30}\z/
     MAX_CLICK_DELAY = 30.days.to_i
+    AD_HOSTS = %w[fb.me facebook.com instagram.com].freeze
 
     def self.call(raw, inbox:, params:)
       raw = raw.deep_stringify_keys
@@ -19,10 +20,7 @@ module LeadAutomations
       if base[:source] == 'ctwa' && WhatsappTracking::MetaEvent::CLICK_ID.match?(base[:signal]['ctwa_clid'])
         base[:signal]['tracking_click_verified'] = true
       end
-      { 'source_id' => ['sourceId', 30], 'source_url' => ['sourceUrl', 2048], 'headline' => ['title', 255] }.each do |key, (input, limit)|
-        value = ad[input] || (key == 'headline' && ad['headline'])
-        base[:signal][key] = value if value.is_a?(String) && value.bytesize <= limit && !value.match?(/[\u0000-\u001f]/)
-      end
+      base[:signal].merge!(ad_fields(ad))
       source_type = ad['sourceType'] || ad['source_type']
       base[:signal]['tracking_ad_referral'] = true if source_type == 'ad' && /\A[0-9]{1,30}\z/.match?(base[:signal]['source_id'])
       click = source_type == 'ad' ? click_signals(raw, context, ad) : {}
@@ -34,6 +32,40 @@ module LeadAutomations
       tracking = WhatsappTracking::JourneyMarker.decode(text)
       base[:signal]['visitor_id'] = tracking[:visitor_id] if tracking[:tracking] == :journey
       base
+    end
+
+    # Same acceptance rules as the legacy system, so a card gets the same values.
+    def self.ad_fields(ad)
+      id = ad['sourceId'] || ad['source_id']
+      {
+        'source_id' => (id if id.is_a?(String) && WhatsappTracking::CraAdClient::ID.match?(id)),
+        'source_url' => ad_link(ad['sourceUrl'] || ad['source_url']),
+        'headline' => title(ad['title'] || ad['headline'])
+      }.compact
+    end
+
+    # Only links to Meta, reduced to origin and path: the query identifies the click.
+    def self.ad_link(value)
+      return unless value.is_a?(String)
+
+      path = value.strip.split(/[?#]/, 2).first.to_s
+      uri = URI.parse(path.gsub(/[^\x21-\x7e]/) { |char| char.bytes.map { |byte| format('%%%02X', byte) }.join })
+      return unless uri.is_a?(URI::HTTPS) && uri.userinfo.nil?
+
+      host = uri.host.to_s.downcase
+      return unless AD_HOSTS.any? { |allowed| host == allowed || host.end_with?(".#{allowed}") }
+
+      port = ":#{uri.port}" unless uri.port == uri.default_port
+      "https://#{host}#{port}#{uri.path.presence || '/'}".first(2048)
+    rescue URI::Error
+      nil
+    end
+
+    # 255 UTF-16 units, the length the legacy system measured; never bytes.
+    def self.title(value)
+      return unless value.is_a?(String) && value.strip.present? && !value.match?(/[\u0000-\u001f\u007f]/)
+
+      value if value.encode(Encoding::UTF_16LE).bytesize <= 510
     end
 
     # Non-identifying facts about the click on the ad, under the names the card
@@ -75,6 +107,6 @@ module LeadAutomations
       typed = SignalExtractor::TYPES.filter_map { |k| message.dig(k, 'contextInfo') }.first
       [message['contextInfo'], typed, raw['contextInfo']].grep(Hash).reduce({}, :merge)
     end
-    private_class_method :click_signals, :whole_seconds, :number, :unwrap, :merged_context
+    private_class_method :ad_fields, :ad_link, :title, :click_signals, :whole_seconds, :number, :unwrap, :merged_context
   end
 end
