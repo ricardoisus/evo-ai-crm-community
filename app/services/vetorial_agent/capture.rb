@@ -7,13 +7,14 @@ module VetorialAgent::Capture
     conversation.with_lock do
       state = VetorialAgent::State.find_or_create_by!(conversation: conversation)
       state.version += 1
+      returned = message.incoming? && return_to_agent?(state, conversation)
       pause_for_policy(state, conversation)
       if message.outgoing?
         state.paused = true
         state.reason = 'humano'
       end
       state.save!
-      persist(conversation, state, message.incoming? ? 'incoming' : 'human', message)
+      persist(conversation, state, kind_for(message, returned), message)
     end
   end
 
@@ -25,8 +26,24 @@ module VetorialAgent::Capture
   def self.pause_for_policy(state, conversation)
     return if VetorialAgent::Policy.eligible?(conversation)
 
+    # Keep an earlier reason (a person took over) so it is never undone automatically.
+    state.reason = 'fora_da_lista' unless state.paused
     state.paused = true
-    state.reason = 'fora_da_lista'
+  end
+
+  # Only a pause the rules created is lifted by the rules, never one a person caused.
+  def self.return_to_agent?(state, conversation)
+    return false unless state.paused && state.reason == 'fora_da_lista' && VetorialAgent::Policy.allowed?(conversation)
+
+    state.paused = false
+    state.reason = nil
+    true
+  end
+
+  def self.kind_for(message, returned)
+    return 'human' unless message.incoming?
+
+    returned ? 'resume' : 'incoming'
   end
 
   def self.resume?(conversation)

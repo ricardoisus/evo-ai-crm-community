@@ -47,6 +47,8 @@ class VetorialAgent::Deployment < ApplicationRecord
   # The pilot list bypasses this on purpose: it is how the team tests the agent.
   def new_contact?(conversation, since)
     return true unless since
+    # Anyone already in the sales pipeline may be answered, new or not.
+    return true if VetorialAgent::PipelineCard.new(conversation).listed?
     return false if VetorialAgent::KnownContact.known?(self, conversation.contact.phone_number)
 
     !Message.joins(:conversation).where(conversations: { contact_id: conversation.contact_id })
