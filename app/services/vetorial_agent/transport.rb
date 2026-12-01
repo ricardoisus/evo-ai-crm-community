@@ -6,8 +6,8 @@ class VetorialAgent::Transport
     @config = @channel.provider_config
   end
 
-  def send_text(text)
-    response = post('message/sendText', { number: @c.contact.phone_number.delete_prefix('+'), text: text })
+  def send_text(text, to: @c.contact.phone_number)
+    response = post('message/sendText', { number: to.delete_prefix('+'), text: text })
     raise 'provider_uncertain' unless response.code.between?(200, 299)
 
     id = JSON.parse(response.body).dig('key', 'id')

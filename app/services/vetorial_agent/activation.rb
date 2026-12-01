@@ -32,6 +32,29 @@ class VetorialAgent::Activation
     payload = @deployment.payload.deep_dup
     payload['activation'][@profile.role] = mode
     %w[allowlist internal_numbers].each { |key| payload['activation'][key] = input[key] if input.key?(key) }
+    apply_audience(payload['activation'], input)
+    apply_notify_number(payload['activation'], input)
     VetorialAgent::Configuration.new(@deployment, actor_id: @actor_id).replace(payload)
+  end
+
+  private
+
+  # "New" means unknown before this instant; turning the rule on again keeps it.
+  def apply_audience(activation, input)
+    return unless input.key?('new_contacts_only')
+    return activation.delete('new_contacts_since') unless ActiveModel::Type::Boolean.new.cast(input['new_contacts_only'])
+
+    # Without the imported history every old client would look new.
+    raise ArgumentError unless VetorialAgent::KnownContact.exists?(deployment_id: @deployment.id)
+
+    activation['new_contacts_since'] ||= Time.current.to_i
+  end
+
+  # The person who receives the alerts is never attended by the agent.
+  def apply_notify_number(activation, input)
+    if input.key?('notify_number')
+      input['notify_number'].blank? ? activation.delete('notify_number') : activation['notify_number'] = input['notify_number']
+    end
+    activation['internal_numbers'] |= [activation['notify_number']] if activation['notify_number']
   end
 end

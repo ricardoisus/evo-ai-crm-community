@@ -37,8 +37,20 @@ class VetorialAgent::Deployment < ApplicationRecord
     phone = conversation.contact.phone_number.to_s
     activation = config['activation']
     mode = activation.fetch(role)
-    phone.match?(/\A\+[1-9]\d{6,14}\z/) && !conversation.contact.blocked? &&
-      activation['internal_numbers'].exclude?(phone) && mode != 'off' && (mode == 'all' || activation['allowlist'].include?(phone))
+    return false unless phone.match?(/\A\+[1-9]\d{6,14}\z/) && !conversation.contact.blocked? &&
+                        activation['internal_numbers'].exclude?(phone) && mode != 'off'
+    return true if activation['allowlist'].include?(phone)
+
+    mode == 'all' && new_contact?(conversation, activation['new_contacts_since'])
+  end
+
+  # The pilot list bypasses this on purpose: it is how the team tests the agent.
+  def new_contact?(conversation, since)
+    return true unless since
+    return false if VetorialAgent::KnownContact.known?(self, conversation.contact.phone_number)
+
+    !Message.joins(:conversation).where(conversations: { contact_id: conversation.contact_id })
+            .where('messages.created_at < ?', Time.zone.at(since)).exists?
   end
 
   def command_current?(data)

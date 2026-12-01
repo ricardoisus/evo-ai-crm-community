@@ -43,7 +43,7 @@ class Api::V1::VetorialAgentsController < Api::V1::BaseController
   end
 
   def activation
-    input = params.permit(:mode, :nonce, :phrase, :confirm, allowlist: [], internal_numbers: []).to_h
+    input = params.permit(:mode, :nonce, :phrase, :confirm, :new_contacts_only, :notify_number, allowlist: [], internal_numbers: []).to_h
     mutate('activation', input) do |_service|
       revision_view(VetorialAgent::Activation.new(@profile, actor_id: Current.user.id).apply(input))
     end
