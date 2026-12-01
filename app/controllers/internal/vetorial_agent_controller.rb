@@ -49,7 +49,8 @@ class Internal::VetorialAgentController < ActionController::API
 
       messages = messages.where('(created_at, id) < (?, ?)', Time.iso8601(at), id)
     end
-    messages.order(created_at: :desc, id: :desc).limit(50).to_a
+    # reorder: Message has a default ascending order that .order would not override.
+    messages.reorder(created_at: :desc, id: :desc).limit(50).to_a
   end
 
   def cursor(page)
