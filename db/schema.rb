@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_11_28_130000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_01_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1734,6 +1734,13 @@ ActiveRecord::Schema[7.1].define(version: 2026_11_28_130000) do
     t.index ["deployment_id"], name: "index_vetorial_agent_executions_on_deployment_id"
   end
 
+  create_table "vetorial_agent_known_contacts", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "deployment_id", null: false
+    t.string "phone_key", null: false
+    t.datetime "created_at", null: false
+    t.index ["deployment_id", "phone_key"], name: "vetorial_known_contact_phone", unique: true
+  end
+
   create_table "vetorial_agent_profiles", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
     t.uuid "deployment_id", null: false
     t.string "role", null: false
@@ -1998,6 +2005,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_11_28_130000) do
   add_foreign_key "vetorial_agent_deployments", "vetorial_agent_revisions", column: ["id", "active_revision_id"], primary_key: ["deployment_id", "id"], name: "vetorial_active_revision_owner"
   add_foreign_key "vetorial_agent_events", "conversations"
   add_foreign_key "vetorial_agent_executions", "vetorial_agent_deployments", column: "deployment_id"
+  add_foreign_key "vetorial_agent_known_contacts", "vetorial_agent_deployments", column: "deployment_id"
   add_foreign_key "vetorial_agent_profiles", "vetorial_agent_deployments", column: "deployment_id"
   add_foreign_key "vetorial_agent_revisions", "vetorial_agent_deployments", column: "deployment_id"
   add_foreign_key "vetorial_agent_runtime_statuses", "vetorial_agent_deployments", column: "deployment_id"

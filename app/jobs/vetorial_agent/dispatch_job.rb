@@ -17,6 +17,9 @@ class VetorialAgent::DispatchJob < ApplicationJob
     VetorialAgent::Command.where(kind: 'send', status: 'pending').where('created_at < ?', 30.seconds.ago).limit(100).pluck(:id).each do |id|
       VetorialAgent::SendJob.perform_later(id)
     end
+    VetorialAgent::Command.where(kind: 'notify', status: 'pending').where('created_at < ?', 30.seconds.ago).limit(100).pluck(:id).each do |id|
+      VetorialAgent::NotifyJob.perform_later(id)
+    end
     # A crash after send intent cannot be retried automatically. Pause for reconciliation.
     VetorialAgent::Command.where(kind: 'send', status: 'sending').where('updated_at < ?', 2.minutes.ago).find_each do |command|
       quarantine(command)
@@ -31,6 +34,7 @@ class VetorialAgent::DispatchJob < ApplicationJob
       state = VetorialAgent::State.find_by!(conversation: command.conversation)
       state.update!(version: state.version + 1, paused: true, reason: 'envio_incerto')
       VetorialAgent::Capture.persist(command.conversation, state, 'human')
+      VetorialAgent::Notification.enqueue(command.conversation, reason: 'Não sei se a resposta chegou ao contato', key: command.key)
     end
   end
 

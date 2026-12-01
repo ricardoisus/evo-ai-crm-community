@@ -53,6 +53,7 @@ class VetorialAgent::SendJob < ApplicationJob
       state = VetorialAgent::State.find_by!(conversation: command.conversation)
       state.update!(version: state.version + 1, paused: true, reason: 'envio_incerto')
       VetorialAgent::Capture.persist(command.conversation, state, 'human')
+      VetorialAgent::Notification.enqueue(command.conversation, reason: 'Não sei se a resposta chegou ao contato', key: command.key)
     end
   end
 end

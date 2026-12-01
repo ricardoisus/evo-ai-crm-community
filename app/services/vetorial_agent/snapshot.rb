@@ -33,7 +33,8 @@ module VetorialAgent::Snapshot
       raise Invalid unless MODELS.include?(role['model']) && role['prompt'].is_a?(String) && role['prompt'].bytesize.between?(1, 131072)
     end
     activation = payload.fetch('activation')
-    raise Invalid unless activation.keys.sort == %w[atendimento analista allowlist internal_numbers].sort
+    required = %w[atendimento analista allowlist internal_numbers]
+    raise Invalid unless (required - activation.keys).empty? && (activation.keys - required - %w[new_contacts_since notify_number]).empty?
     raise Invalid unless activation.values_at('atendimento', 'analista').all? { |mode| %w[off pilot all].include?(mode) }
     %w[allowlist internal_numbers].each do |key|
       raise Invalid unless activation[key].is_a?(Array) && activation[key].all? { |phone| phone.match?(/\A\+[1-9]\d{6,14}\z/) }

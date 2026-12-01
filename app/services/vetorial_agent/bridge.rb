@@ -1,8 +1,13 @@
 class VetorialAgent::Bridge
   class Rejected < StandardError; end
-  FIELDS = %w[especialidade cidade atendimento_particular anos_particular contexto_clinico objecoes interesse_nivel origem proxima_acao].freeze
+  FIELDS = %w[especialidade cidade atendimento_particular anos_particular contexto_clinico objecoes interesse_nivel origem proxima_acao
+              tipo_contato segmento necessidade].freeze
+  CONTACT_TYPES = %w[possivel_cliente fornecedor candidato cliente_atual outro].freeze
+  TYPE_LABELS = { 'fornecedor' => 'fornecedor', 'candidato' => 'candidato', 'cliente_atual' => 'cliente-atual' }.freeze
+  MEETING_STATUSES = %w[booked rescheduled cancelled].freeze
+  MEETING_LABEL = 'reuniao-agendada'.freeze
   LABELS = %w[mql-declarado reuniao-agendada sem-aderencia objecao-preco objecao-tempo objecao-ja-tentei pediu-humano fora-de-escopo
-              aguardando-lead retomada spam].freeze
+              aguardando-lead retomada spam fornecedor candidato cliente-atual].freeze
 
   def initialize(conversation)
     @conversation = conversation
@@ -44,15 +49,22 @@ class VetorialAgent::Bridge
     deployment = VetorialAgent::Deployment.for_conversation(@conversation)
     raise Rejected if deployment && !deployment.command_current?(data)
     state = VetorialAgent::State.find_or_create_by!(conversation: @conversation)
+    # A booking already happened in the calendar: record it even if the turn moved on.
+    return state if data['kind'] == 'meeting' && valid_key?(data)
+
     eligible = if %w[analysis analysis_media].include?(data['kind'])
                  VetorialAgent::Policy.analysis_eligible?(@conversation)
                else
                  VetorialAgent::Policy.allowed?(@conversation) && !state.paused
                end
     raise Rejected unless eligible && state.version == data['version']
-    raise ArgumentError unless data['key'].to_s.match?(/\A[a-zA-Z0-9:_-]{1,160}\z/)
+    raise ArgumentError unless valid_key?(data)
 
     state
+  end
+
+  def valid_key?(data)
+    data['key'].to_s.match?(/\A[a-zA-Z0-9:_-]{1,160}\z/)
   end
 
   def execute(command, state, data)
@@ -61,6 +73,8 @@ class VetorialAgent::Bridge
       enqueue_send(command, data)
     when 'note', 'analysis', 'fields', 'handoff', 'silent'
       internal_action(command, state, data)
+    when 'meeting'
+      record_meeting(command, state, data)
     when 'typing'
       VetorialAgent::Transport.new(@conversation).typing if ENV['VETORIAL_AGENT_SEND_ENABLED'] == 'true'
       { 'sucesso' => true }
@@ -90,6 +104,7 @@ class VetorialAgent::Bridge
 
   def internal_action(command, state, data)
     fields = (data['fields'] || {}).slice(*FIELDS).reject { |_, value| absent_value?(value) }
+    prepare_card(state, fields)
     update_fields(state, fields) if fields.any?
     apply_labels(Array(data['labels']) & LABELS)
     private_note(data['note'], command.key) if data['note'].present?
@@ -97,7 +112,54 @@ class VetorialAgent::Bridge
       state.update!(version: state.version + 1, paused: true, reason: command.kind)
       VetorialAgent::Capture.persist(@conversation, state, 'human')
     end
+    alert_team(command, data) if command.kind == 'handoff'
     { 'sucesso' => true }
+  end
+
+  def card
+    VetorialAgent::PipelineCard.new(@conversation)
+  end
+
+  def prepare_card(state, fields)
+    type = fields['tipo_contato']
+    apply_labels([TYPE_LABELS[type]].compact) if type
+    return unless (type || state.fields['tipo_contato']) == 'possivel_cliente'
+
+    created = card.items.none? && card.ensure!
+    # Facts gathered before the contact was classified belong on the new card.
+    scoped_items.find_each { |item| merge_item_fields(item, state, state.fields) } if created && state.fields.any?
+    state.save! if created
+    qualified = %w[segmento necessidade].all? { |key| fields[key].present? || state.fields[key].present? }
+    card.advance(VetorialAgent::PipelineCard::QUALIFYING) if qualified && !card.moved_by_person?
+  end
+
+  def record_meeting(command, state, data)
+    status = data['status']
+    raise ArgumentError unless MEETING_STATUSES.include?(status)
+
+    card.ensure!
+    scoped_items.find_each { |item| merge_item_fields(item, state, state.fields) } if state.fields.any?
+    state.save!
+    if status == 'cancelled'
+      remove_meeting_label
+      private_note('Reunião cancelada pelo agente a pedido do contato.', command.key)
+    else
+      at = Time.iso8601(data.fetch('slot').to_s).in_time_zone('America/Sao_Paulo')
+      card.advance(VetorialAgent::PipelineCard::BOOKED)
+      apply_labels([MEETING_LABEL])
+      verb = status == 'booked' ? 'agendada' : 'remarcada'
+      private_note("Reunião #{verb} para #{at.strftime('%d/%m/%Y às %Hh%M')} (Google Meet).", command.key)
+    end
+    { 'sucesso' => true }
+  end
+
+  def remove_meeting_label
+    @conversation.remove_labels([MEETING_LABEL])
+    scoped_items.find_each { |item| item.remove_labels([MEETING_LABEL]) }
+  end
+
+  def alert_team(command, data)
+    VetorialAgent::Notification.enqueue(@conversation, reason: data['note'].presence || 'Transferência pedida', key: command.key)
   end
 
   def private_note(text, key)
@@ -135,6 +197,7 @@ class VetorialAgent::Bridge
     when 'atendimento_particular' then [true, false].include?(value)
     when 'anos_particular' then value.is_a?(Numeric) && value.between?(0, 100)
     when 'objecoes' then valid_objections?(value)
+    when 'tipo_contato' then CONTACT_TYPES.include?(value)
     else value.is_a?(String) && value.length <= 2000
     end
   end
