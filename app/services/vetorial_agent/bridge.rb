@@ -170,7 +170,7 @@ class VetorialAgent::Bridge
   end
 
   def scoped_items
-    @conversation.pipeline_items.active.where(pipeline_id: ENV.fetch('VETORIAL_AGENT_PIPELINE_ID', nil))
+    card.items
   end
 
   def apply_labels(labels)

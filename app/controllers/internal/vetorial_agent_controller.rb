@@ -25,7 +25,7 @@ class Internal::VetorialAgentController < ActionController::API
   private
 
   def state_snapshot(state)
-    item = @conversation.pipeline_items.active.find_by(pipeline_id: ENV.fetch('VETORIAL_AGENT_PIPELINE_ID', nil))
+    item = VetorialAgent::PipelineCard.new(@conversation).items.first
     {
       version: state.version, paused: state.paused, allowed: VetorialAgent::Policy.allowed?(@conversation),
       analysis_allowed: VetorialAgent::Policy.analysis_eligible?(@conversation),

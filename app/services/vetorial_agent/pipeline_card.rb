@@ -9,8 +9,16 @@ class VetorialAgent::PipelineCard
     @conversation = conversation
   end
 
+  # The card may hang on the conversation or only on the contact (imported or form leads).
   def items
-    @conversation.pipeline_items.active.where(pipeline_id: pipeline_id)
+    scope = PipelineItem.active.where(pipeline_id: pipeline_id)
+    scope.where(conversation_id: @conversation.id).or(scope.where(contact_id: @conversation.contact_id))
+  end
+
+  def listed?
+    pipeline_id.present? && PipelineItem.where(pipeline_id: pipeline_id)
+                                        .where('conversation_id = ? OR contact_id = ?', @conversation.id, @conversation.contact_id)
+                                        .exists?
   end
 
   def ensure!
