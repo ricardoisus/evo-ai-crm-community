@@ -64,7 +64,7 @@ module CraQualification
 
       answer = selection.split('-').last
       if session.step == 'profile' && Interaction::PROFILES.key?(answer)
-        queue_step(session, answer == 'outra' ? 'closing' : 'diagnosis')
+        queue_step(session, Interaction::ELIGIBLE_PROFILES.include?(answer) ? 'diagnosis' : 'closing')
       elsif session.step == 'diagnosis' && Interaction::DIAGNOSES.key?(answer)
         queue_step(session, 'closing', qualified: answer != 'nenhum')
       end
