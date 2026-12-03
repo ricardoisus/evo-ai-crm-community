@@ -25,11 +25,13 @@ class Internal::VetorialAgentController < ActionController::API
   private
 
   def state_snapshot(state)
-    item = VetorialAgent::PipelineCard.new(@conversation).items.first
+    items = VetorialAgent::PipelineCard.new(@conversation).items.to_a
+    item = items.first
     {
       version: state.version, paused: state.paused, allowed: VetorialAgent::Policy.allowed?(@conversation),
       analysis_allowed: VetorialAgent::Policy.analysis_eligible?(@conversation),
       eligible: VetorialAgent::Policy.eligible?(@conversation), nome_contato: @conversation.contact.name,
+      funil: VetorialAgent::Funnel.new(@conversation.contact, items).slug,
       campos_negocio: state.fields.merge(item&.custom_fields || {}).merge(
         'etapa_atual' => item&.pipeline_stage&.name, 'etapa_definida_por_humano' => human_stage?(item)
       )
