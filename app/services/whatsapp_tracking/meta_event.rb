@@ -61,6 +61,11 @@ module WhatsappTracking
         %i[fbp fbc].each do |key|
           data[key] = @attribution[key] if BROWSER_ID.match?(@attribution[key])
         end
+        if source == 'website'
+          data.merge!(@attribution.slice(:client_user_agent, :client_ip_address).compact)
+          first_name_hash = @attribution[:profile_first_name_hash]
+          data[:fn] = [first_name_hash] if /\A[a-f0-9]{64}\z/.match?(first_name_hash)
+        end
         data
       end
     end

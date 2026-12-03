@@ -17,6 +17,9 @@ module WhatsappTracking
       WhatsappTrackingDelivery.purge_expired!
       CraTrackingSiteVisitor.where(expires_at: ..Time.current).order(:expires_at).limit(VISITOR_BATCH).each { |visitor| forget(visitor) }
       CraTrackingSiteEvent.where(created_at: ..SITE_EVENTS.ago).delete_all
+      CraTrackingSiteEvent.where(occurred_at: ..90.days.ago)
+                          .where("last_touch ? 'client_user_agent' OR last_touch ? 'client_ip_address'")
+                          .update_all("last_touch = last_touch - 'client_user_agent' - 'client_ip_address'")
       CraTrackingCandidate.where(created_at: ..CANDIDATES.ago).delete_all
       CraTrackingIntakeReceipt.where(created_at: ..INTAKE_RECEIPTS.ago).delete_all
     rescue StandardError => e

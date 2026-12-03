@@ -27,3 +27,5 @@ Rails.application.config.filter_parameters += [:authorization, :contact, :page_u
 Rails.application.config.filter_parameters += [:phone_number, :visitor_id, :first_touch, :last_touch, :acquisition, :consent, :contact_consent, :headline, :source_url, :resolution]
 
 Rails.application.config.filter_parameters += [:credential_ref, 'draft.text']
+
+Rails.application.config.filter_parameters += [:client_ip_address, :client_user_agent]

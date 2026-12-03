@@ -26,7 +26,10 @@ module WhatsappTracking
         visitor_id: @visitor_id, consent_visitor_id: visitor.id,
         page_url: event ? "https://#{CraConversion::WEBSITE_HOST}#{event.path}" : nil,
         ads_consent: true, fbp: last_touch['fbp'], fbc: last_touch['fbc'],
-        site_event_id: event&.event_id, first_touch: visitor.first_touch, last_touch: last_touch,
+        client_user_agent: event&.last_touch&.dig('client_user_agent'),
+        client_ip_address: event&.last_touch&.dig('client_ip_address'),
+        site_event_id: event&.event_id, first_touch: visitor.first_touch,
+        last_touch: last_touch.except(*CraSiteContract::BROWSER_CONTEXT_KEYS),
         consent: { 'version' => visitor.consent_version, 'at' => visitor.consented_at.iso8601(6),
                    'basis' => 'explicit', 'analytics' => true, 'ads' => true }
       }
