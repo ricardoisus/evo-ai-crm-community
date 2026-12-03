@@ -85,13 +85,16 @@ RSpec.describe CraQualification::Flow do
     end
   end
 
-  it 'closes another situation without diagnosing or moving' do
-    entry
-    sweep
-    choose(CraQualificationSession.sole, 'outra', format: :list)
-    sweep
-    expect(CraQualificationSession.sole).to have_attributes(step: 'closing', state: 'done', qualified: false)
-    expect(provider).not_to have_received(:send_cra_qualification).with(anything, 'diagnosis', anything)
+  %w[ativa outra].each do |profile|
+    it "closes #{profile} without diagnosing or moving" do
+      entry
+      sweep
+      choose(CraQualificationSession.sole, profile, format: :list)
+      sweep
+      expect(CraQualificationSession.sole).to have_attributes(step: 'closing', state: 'done', qualified: false)
+      expect(provider).not_to have_received(:send_cra_qualification).with(anything, 'diagnosis', anything)
+      expect(WhatsappTrackingDelivery.count).to eq(0)
+    end
   end
 
   it 'stops on a reply by the team on the phone' do

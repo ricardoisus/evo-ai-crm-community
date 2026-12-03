@@ -3,14 +3,16 @@
 module CraQualification
   module Interaction
     PROFILE = 'Qual opção melhor representa sua situação hoje?'
-    DIAGNOSIS = 'Você tem um diagnóstico médico relacionado ao motivo do seu contato?'
+    DIAGNOSIS = 'Você possui alguma doença grave registrada em laudo ou relatório médico?'
     CLOSING = 'A equipe de atendimento do CR Advogados vai entrar em contato com você em breve.'
     PROFILES = {
-      'militar' => 'Militar da reserva ou reformado',
+      'militar' => 'Militar inativo',
       'pensionista' => 'Pensionista de militar',
       'aposentado' => 'Servidor público aposentado',
+      'ativa' => 'Servidor público ou militar na ativa',
       'outra' => 'Outra situação'
     }.freeze
+    ELIGIBLE_PROFILES = %w[militar pensionista aposentado].freeze
     DIAGNOSES = {
       'com' => 'Sim, com documento',
       'sem' => 'Sim, sem documento',
@@ -39,8 +41,9 @@ module CraQualification
         rows = PROFILES.map do |id, title|
           # Legacy lists limit row titles to 24 characters.
           short, description = case id
-                               when 'militar' then ['Militar', 'Da reserva ou reformado']
+                               when 'militar' then [title, 'Da reserva ou reformado']
                                when 'aposentado' then ['Servidor público', 'Aposentado']
+                               when 'ativa' then ['Na ativa', 'Servidor público ou militar']
                                else [title, '']
                                end
           { title: short, rowId: "craq-#{token}-#{id}" }.merge(description.present? ? { description: description } : {})
