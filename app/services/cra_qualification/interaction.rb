@@ -48,7 +48,7 @@ module CraQualification
                                end
           { title: short, rowId: "craq-#{token}-#{id}" }.merge(description.present? ? { description: description } : {})
         end
-        ['sendList', { title: 'Sua situação', description: PROFILE, buttonText: 'Ver opções', footerText: 'CR Advogados', sections: [{ title: 'Opções', rows: rows }] }]
+        ['sendList', { title: '', description: PROFILE, buttonText: 'Ver opções', footerText: '', sections: [{ title: 'Opções', rows: rows }] }]
       when 'diagnosis'
         buttons = DIAGNOSES.map { |id, title| { type: 'reply', displayText: title, id: "craq-#{token}-#{id}" } }
         ['sendButtons', { title: DIAGNOSIS, buttons: buttons }]
