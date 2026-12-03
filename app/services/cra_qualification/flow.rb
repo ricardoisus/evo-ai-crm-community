@@ -58,7 +58,7 @@ module CraQualification
 
       if message.outgoing? || session.expires_at <= Time.current
         session.update!(state: 'human')
-        return
+        return nil
       end
       return unless session.state.in?(%w[waiting inflight]) && selection&.start_with?("craq-#{session.token}-")
 
@@ -72,6 +72,7 @@ module CraQualification
 
     def self.queue_step(session, step, qualified: false)
       session.update!(step: step, state: 'pending', token: SecureRandom.hex(12), qualified: qualified)
+      session
     end
     private_class_method :eligible_entry?, :advance, :queue_step
   end
