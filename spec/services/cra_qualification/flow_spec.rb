@@ -1,0 +1,148 @@
+require 'rails_helper'
+
+RSpec.describe CraQualification::Flow do
+  let(:instance_id) { LeadAutomations::CraAcquisition::INSTANCE_ID }
+  let(:channel) do
+    Channel::Whatsapp.create!(provider: 'evolution', phone_number: '+15550000001', provider_config: {
+      'instance_name' => 'CRA', 'existing_instance_attached' => true, 'attachment_state' => 'active',
+      'attached_instance_id' => instance_id, 'cra_qualification_since' => 1.minute.ago.iso8601
+    })
+  end
+  let(:box) { Inbox.create!(name: 'CRA synthetic', channel: channel, enable_auto_assignment: false) }
+  let(:contact) { Contact.create!(name: 'Synthetic contact', phone_number: '+15550000002') }
+  let(:contact_inbox) { ContactInbox.create!(inbox: box, contact: contact, source_id: '15550000002') }
+  let(:conversation) { Conversation.create!(inbox: box, contact: contact, contact_inbox: contact_inbox) }
+  let(:signal) do
+    { 'source' => 'ctwa', 'tracking_click_verified' => true, 'provider_message_id' => 'entry',
+      'inbox_id' => box.id, 'instance_id' => instance_id, 'ctwa_clid' => 'synthetic_click', 'occurred_at' => Time.current.iso8601 }
+  end
+  let(:provider) { instance_double(Whatsapp::Providers::EvolutionService, sync_templates: nil) }
+  let(:user) { User.create!(email: 'cra-stage@example.com', name: 'Synthetic Operator') }
+  let(:pipeline) { Pipeline.create!(name: 'Synthetic CRA', created_by: user) }
+  let(:initial) { pipeline.pipeline_stages.create!(name: 'Entrada', position: 1) }
+  let(:target) { pipeline.pipeline_stages.create!(name: 'Pré-Qualificado', position: 2) }
+
+  before do
+    allow_any_instance_of(Channel::Whatsapp).to receive(:validate_provider_config)
+    allow_any_instance_of(Channel::Whatsapp).to receive(:provider_service).and_return(provider)
+    allow(provider).to receive(:send_cra_qualification) { |_, step, _| "provider-#{step}" }
+  end
+
+  def entry(attribution = signal)
+    message = conversation.messages.create!(inbox: box, content: 'Synthetic inquiry', message_type: :incoming,
+                                             source_id: 'entry', content_attributes: { 'lead_acquisition' => attribution })
+    described_class.observe(message, selection: nil)
+    message
+  end
+
+  def choose(session, answer, format:, token: session.token)
+    id = "craq-#{token}-#{answer}"
+    body = if format == :list
+             { listResponseMessage: { singleSelectReply: { selectedRowId: id } } }
+           else
+             { interactiveResponseMessage: { nativeFlowResponseMessage: { paramsJson: { id: id }.to_json } } }
+           end
+    message = conversation.messages.create!(inbox: box, content: 'Synthetic selection', message_type: :incoming,
+                                             source_id: SecureRandom.hex)
+    selected = CraQualification::Interaction.selection(message: body)
+    2.times { described_class.observe(message, selection: selected) }
+    session.reload
+  end
+
+  def sweep
+    CraQualification::SweepJob.perform_now
+  end
+
+  it 'keeps bio, unknown and website outside the workflow even if a later message carries an ad signal' do
+    message = entry({})
+    [{ 'source' => 'none' }, { 'source' => 'website' }, signal].each do |source|
+      next_message = conversation.messages.create!(inbox: box, content: 'Synthetic follow-up', message_type: :incoming,
+                                                    source_id: SecureRandom.hex,
+                                                    content_attributes: { 'lead_acquisition' => source.merge('provider_message_id' => 'entry') })
+      described_class.observe(next_message, selection: nil)
+    end
+    expect(message).to be_persisted
+    expect(CraQualificationSession.count).to eq(0)
+  end
+
+  %w[militar pensionista aposentado].zip(%w[com sem nenhum]).each do |profile, diagnosis|
+    it "accepts #{profile}, accepts #{diagnosis} only for the current question and closes once" do
+      entry
+      session = CraQualificationSession.sole
+      sweep
+      old_token = session.reload.token
+      choose(session, profile, format: :list)
+      sweep
+      session.reload
+      choose(session, diagnosis, format: :native, token: old_token)
+      expect(session.state).to eq('waiting')
+      choose(session, diagnosis, format: :native)
+      sweep
+      expect(session.reload).to have_attributes(state: diagnosis == 'nenhum' ? 'done' : 'move', qualified: diagnosis != 'nenhum')
+      expect(provider).to have_received(:send_cra_qualification).with(anything, 'closing', anything).once
+      expect(session.reload.qualified).to eq(diagnosis != 'nenhum')
+      expect(conversation.reload).to be_open
+    end
+  end
+
+  it 'closes another situation without diagnosing or moving' do
+    entry
+    sweep
+    choose(CraQualificationSession.sole, 'outra', format: :list)
+    sweep
+    expect(CraQualificationSession.sole).to have_attributes(step: 'closing', state: 'done', qualified: false)
+    expect(provider).not_to have_received(:send_cra_qualification).with(anything, 'diagnosis', anything)
+  end
+
+  it 'stops on a reply by the team on the phone' do
+    entry
+    sweep
+    session = CraQualificationSession.sole
+    human = conversation.messages.create!(inbox: box, content: 'Human reply', message_type: :outgoing, source_id: 'human-1')
+    described_class.observe(human, selection: nil)
+    choose(session, 'militar', format: :list)
+    expect(session.reload.state).to eq('human')
+  end
+
+  it 'never retries an ambiguous send and releases the session after its reconciliation window' do
+    allow(provider).to receive(:send_cra_qualification).and_return(nil)
+    entry
+    sweep
+    session = CraQualificationSession.sole
+    expect(session.state).to eq('inflight')
+    session.update_columns(updated_at: 3.minutes.ago)
+    sweep
+    expect(session.reload.state).to eq('human')
+    expect(provider).to have_received(:send_cra_qualification).once
+  end
+
+  it 'moves the scoped card and captures exactly one QualifiedLead through the existing callback' do
+    message = entry
+    allow(WhatsappTracking::DeliveryMode).to receive(:capture_inbox_ids).and_return([box.id])
+    allow(ENV).to receive(:[]).and_call_original
+    allow(ENV).to receive(:[]).with('WHATSAPP_TRACKING_CRA_DEDUP_SECRET').and_return('synthetic-dedup-secret')
+    rule = instance_double(LeadAutomationRule, active?: true, pipeline_id: pipeline.id, pipeline_stage_id: initial.id)
+    allow(LeadAutomations::CraAcquisition).to receive(:rule_for).with(box).and_return(rule)
+    acquisition = LeadAcquisitionScopeEvent.create!(scope_key: 'client:cra', contact_id: contact.id, conversation_id: conversation.id, message_id: message.id,
+                                                     source: 'ctwa', source_key: 'synthetic-acquisition', signal: signal,
+                                                     occurred_at: Time.current, received_at: Time.current)
+    item = PipelineItem.create!(pipeline: pipeline, pipeline_stage: initial, primary_contact: contact, conversation: conversation,
+                                 custom_fields: { 'cra_projection' => { 'scope_event_id' => acquisition.id } })
+    destination = WhatsappTrackingDestination.create!(inbox: box, name: 'Synthetic CTWA',
+                                                       dataset_id: WhatsappTracking::CraConversion::MESSAGING_DATASET,
+                                                       credential_ref: 'WHATSAPP_TRACKING_META_TEST_TOKEN')
+    tracking = WhatsappTrackingRule.create!(inbox: box, name: 'QualifiedLead', draft: {
+      'trigger' => 'stage_entered', 'event_name' => 'QualifiedLead', 'frequency' => 'contact',
+      'mode' => 'production', 'destination_id' => destination.id, 'filters' => { 'stage_id' => target.id, 'origin' => 'ctwa' }
+    })
+    tracking.publish!
+    sweep
+    choose(CraQualificationSession.sole, 'militar', format: :list)
+    sweep
+    choose(CraQualificationSession.sole, 'com', format: :native)
+    3.times { sweep }
+    expect(item.reload.pipeline_stage_id).to eq(target.id)
+    expect(WhatsappTrackingDelivery.sole.event).to include('event_name' => 'QualifiedLead')
+    expect(CraQualificationSession.sole.state).to eq('done')
+  end
+end

@@ -23,6 +23,7 @@ class Whatsapp::AttachedEvolutionMessageService < Whatsapp::IncomingMessageEvolu
 
   def receive_message
     @raw_message = params[:data]
+    @qualification_selection = CraQualification::Interaction.selection(@raw_message) if @raw_message.is_a?(Hash) && CraQualification::Flow.cra?(inbox.channel)
     normalize_lid_alternate!
     return observe_reaction if reaction?
     return unless processable_observation?
@@ -69,6 +70,19 @@ class Whatsapp::AttachedEvolutionMessageService < Whatsapp::IncomingMessageEvolu
     handle_contacts if message_type == 'contacts'
     attach_observed_media if media_attachment?
     LeadAutomations::CaptureEvent.persist_message(@message, raw: @raw_message, inbox: inbox, params: params)
+    CraQualification::Flow.observe(@message, selection: @qualification_selection) if CraQualification::Flow.cra?(inbox.channel)
+  end
+
+  def ignore_message?
+    @qualification_selection ? false : super
+  end
+
+  def message_type
+    @qualification_selection ? 'text' : super
+  end
+
+  def message_content
+    @qualification_selection ? CraQualification::Interaction.label(@qualification_selection) : super
   end
 
   def historical?

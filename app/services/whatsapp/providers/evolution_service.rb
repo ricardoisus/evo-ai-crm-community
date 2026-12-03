@@ -19,6 +19,20 @@ class Whatsapp::Providers::EvolutionService < Whatsapp::Providers::BaseService
     end
   end
 
+  # Unlike the generic interactive sender, a lost acknowledgement must not
+  # trigger a text fallback or a second send.
+  def send_cra_qualification(number, step, token)
+    endpoint, payload = CraQualification::Interaction.request(step, token)
+    response = HTTParty.post(
+      "#{api_base_path}/message/#{endpoint}/#{instance_path}",
+      headers: api_headers, body: payload.merge(number: number).to_json, timeout: 8
+    )
+    response.parsed_response.dig('key', 'id').presence if response.success? && response.parsed_response.is_a?(Hash)
+  rescue StandardError => e
+    Rails.logger.warn("[CRA_QUALIFICATION] send acknowledgement unavailable (#{e.class})")
+    nil
+  end
+
   # Propagates an agent's message deletion to WhatsApp (delete-for-everyone).
   # Returns true when the provider acknowledged the revoke.
   def delete_message(message)
