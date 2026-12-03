@@ -29,7 +29,7 @@ module WhatsappTracking
       event_id = Digest::SHA256.hexdigest("cra:v1:#{qualified ? 'qualified' : family}:#{contact_key}")
       destination = family == 'ctwa' ? MESSAGING_DATASET : WEBSITE_DATASET
       name = qualified ? 'QualifiedLead' : (family == 'ctwa' ? 'LeadSubmitted' : 'Lead')
-      attribution = { phone: digits, action_source: action_source }
+      attribution = { phone: digits, action_source: action_source, match_keys: source_data[:match_keys] }
       attribution.merge!(source_attribution(source_data, occurred_at: occurred_at, family: family))
 
       { dataset_id: destination, event_id: event_id, event_name: name, occurred_at: occurred_at, attribution: attribution }

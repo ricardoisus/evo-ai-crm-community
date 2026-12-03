@@ -4,8 +4,6 @@ module WhatsappTracking
   # Evaluate inside the source transaction. Persist only delivery identity and
   # minimized event data, so a restart cannot lose a committed conversion.
   class Capture
-    PROFILE_NAME = /\A\p{L}[\p{L}\p{M}]*(?:[ '’-]\p{L}[\p{L}\p{M}]*)*\z/
-
     # Both entry points run inside the write of the source record: nothing here
     # may lose a message or a stage change, so failures stay in a savepoint.
     def self.message(message, reconciling: false)
@@ -225,9 +223,7 @@ module WhatsappTracking
       qualified = event_name == 'QualifiedLead'
       return if qualified && event['trigger'] != 'stage_entered'
 
-      if attribution[:action_source] == 'website' && attribution[:ads_consent] == true
-        attribution = attribution.merge(profile_first_name_hash: profile_first_name_hash)
-      end
+      attribution = attribution.merge(match_keys: MetaMatchKeys.new(contact: @contact, secret: secret, attribution: attribution).to_h)
       conversion = CraConversion.new(dedup_secret: secret).attributes(
         phone: @contact.phone_number, occurred_at: event.fetch('occurred_at'), qualified: qualified, **attribution
       )
@@ -238,17 +234,6 @@ module WhatsappTracking
 
       event_id = Digest::SHA256.hexdigest("native-wa-tracking:v1:#{rule.id}:#{scope}")
       conversion.merge(event_id: event_id, event_name: event_name)
-    end
-
-    def profile_first_name_hash
-      name = @contact.additional_attributes&.fetch(Whatsapp::ContactIdentitySync::PUSH_NAME_KEY, nil)
-      return unless name.is_a?(String)
-
-      name = name.strip
-      return unless name.length.between?(2, 80) && PROFILE_NAME.match?(name) && !Whatsapp::ContactIdentitySync.placeholder_name?(name)
-
-      first_name = name.split.first.unicode_normalize(:nfd).downcase.gsub(/[^\p{L}]/, '')
-      Digest::SHA256.hexdigest(first_name) if first_name.length >= 2
     end
 
     def frequency_scope(frequency, event, acquisition)
