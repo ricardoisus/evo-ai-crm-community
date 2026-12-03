@@ -108,3 +108,8 @@ whatsapp_tracking_sweep_job:
   cron: '* * * * *'
   class: 'WhatsappTracking::SweepJob'
   queue: scheduled_jobs
+
+cra_qualification_sweep_job:
+  cron: '* * * * *'
+  class: 'CraQualification::SweepJob'
+  queue: scheduled_jobs

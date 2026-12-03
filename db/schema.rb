@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_01_120000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_03_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -479,6 +479,22 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_01_120000) do
     t.index ["team_id"], name: "index_conversations_on_team_id"
     t.index ["uuid"], name: "index_conversations_on_uuid", unique: true
     t.index ["waiting_since"], name: "index_conversations_on_waiting_since"
+  end
+
+  create_table "cra_qualification_sessions", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "conversation_id", null: false
+    t.uuid "entry_message_id"
+    t.string "state", null: false
+    t.string "step", null: false
+    t.string "token", null: false
+    t.string "provider_id"
+    t.boolean "qualified", default: false, null: false
+    t.datetime "expires_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["conversation_id"], name: "index_cra_qualification_sessions_on_conversation_id", unique: true
+    t.index ["entry_message_id"], name: "index_cra_qualification_sessions_on_entry_message_id"
+    t.index ["state", "expires_at"], name: "index_cra_qualification_sessions_on_state_and_expires_at"
   end
 
   create_table "cra_tracking_ad_matches", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -1944,6 +1960,8 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_01_120000) do
   add_foreign_key "automation_rule_runs", "automation_rules", on_delete: :cascade
   add_foreign_key "contact_companies", "contacts"
   add_foreign_key "contact_companies", "contacts", column: "company_id"
+  add_foreign_key "cra_qualification_sessions", "conversations", on_delete: :cascade
+  add_foreign_key "cra_qualification_sessions", "messages", column: "entry_message_id", on_delete: :nullify
   add_foreign_key "cra_tracking_ad_matches", "cra_tracking_ads", column: "ad_id"
   add_foreign_key "cra_tracking_ad_matches", "lead_acquisition_scope_events", column: "scope_event_id", on_delete: :cascade
   add_foreign_key "cra_tracking_candidates", "messages", on_delete: :cascade

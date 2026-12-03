@@ -1,0 +1,114 @@
+# frozen_string_literal: true
+
+module CraQualification
+  class Delivery
+    def initialize(session)
+      @session = session
+      @conversation = session.conversation
+      @channel = @conversation.inbox.channel
+    end
+
+    def call
+      # Same lock order as the attached inbox webhook. Commit the send intent
+      # before the HTTP call, so stale jobs cannot resend an ambiguous request.
+      token = synchronize { claim }
+      synchronize { deliver(token) } if token
+    end
+
+    private
+
+    def synchronize
+      @channel.with_lock do
+        @conversation.with_lock do
+          @session.reload
+          yield
+        end
+      end
+    end
+
+    def claim
+      return if @session.state.in?(%w[done human])
+      return handoff unless available?
+      return handle_inflight if @session.state == 'inflight'
+      return move_card if @session.state == 'move'
+      return unless @session.state == 'pending'
+
+      @session.update!(state: 'inflight')
+      @session.token
+    end
+
+    def available?
+      since = Flow.enabled_since(@channel)
+      since && @conversation.created_at >= since && @conversation.open? && @conversation.assignee_id.nil? &&
+        @session.expires_at.future? && @session.entry_message &&
+        @conversation.messages.outgoing.where('created_at >= ?', @session.entry_message.created_at).all? do |message|
+          message.content_attributes['cra_qualification'] == true || Flow.greeting?(message)
+        end
+    end
+
+    def handle_inflight
+      handoff if @session.updated_at < 2.minutes.ago
+      nil
+    end
+
+    def handoff
+      @session.update!(state: 'human')
+      nil
+    end
+
+    def deliver(token)
+      return unless @session.state == 'inflight' && @session.token == token
+      return handoff unless available?
+
+      id = @channel.provider_service.send_cra_qualification(@conversation.contact_inbox.source_id, @session.step, token)
+      # A matching selection can still prove delivery after a missing acknowledgement.
+      return if id.blank?
+
+      state = if @session.step != 'closing'
+                'waiting'
+              elsif @session.qualified
+                'move'
+              else
+                'done'
+              end
+      @session.update!(state: state, provider_id: id)
+      store_outgoing(id)
+    end
+
+    def store_outgoing(id)
+      endpoint, payload = Interaction.request(@session.step, @session.token)
+      content = case endpoint
+                when 'sendList' then payload.fetch(:description)
+                when 'sendButtons' then payload.fetch(:title)
+                when 'sendText' then payload.fetch(:text)
+                end
+      @conversation.messages.find_or_create_by!(source_id: id) do |message|
+        message.assign_attributes(inbox: @conversation.inbox, content: content, message_type: :outgoing, source: :imported,
+                                  status: :sent, content_attributes: { 'whatsapp_observed' => true, 'cra_qualification' => true })
+      end
+    end
+
+    def move_card
+      rule = LeadAutomations::CraAcquisition.rule_for(@conversation.inbox)
+      return handoff unless rule&.active?
+
+      acquisition = LeadAcquisitionScopeEvent.find_by(scope_key: 'client:cra', message_id: @session.entry_message_id)
+      return unless acquisition
+
+      cards = PipelineItem.active.where(pipeline_id: rule.pipeline_id, primary_contact_id: @conversation.contact_id)
+                          .where("custom_fields #>> '{cra_projection,scope_event_id}' = ?", acquisition.id.to_s).lock.limit(2).to_a
+      return if cards.empty?
+      return handoff unless cards.one?
+
+      card = cards.first
+      stage = PipelineStage.where(pipeline_id: rule.pipeline_id).where('lower(name) = ?', 'pré-qualificado').sole
+      if card.pipeline_stage_id == rule.pipeline_stage_id && card.pipeline_stage_id != stage.id
+        return handoff unless card.move_to_stage(stage)
+      elsif card.pipeline_stage_id != stage.id
+        return handoff
+      end
+      @session.update!(state: 'done')
+      nil
+    end
+  end
+end
