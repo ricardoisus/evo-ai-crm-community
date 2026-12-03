@@ -30,6 +30,7 @@ class Internal::VetorialAgentController < ActionController::API
       version: state.version, paused: state.paused, allowed: VetorialAgent::Policy.allowed?(@conversation),
       analysis_allowed: VetorialAgent::Policy.analysis_eligible?(@conversation),
       eligible: VetorialAgent::Policy.eligible?(@conversation), nome_contato: @conversation.contact.name,
+      funil: VetorialAgent::Funnel.new(@conversation.contact, VetorialAgent::PipelineCard.new(@conversation).items.to_a).slug,
       campos_negocio: state.fields.merge(item&.custom_fields || {}).merge(
         'etapa_atual' => item&.pipeline_stage&.name, 'etapa_definida_por_humano' => human_stage?(item)
       )
