@@ -26,6 +26,11 @@ RSpec.describe VetorialAgent::Funnel do
     expect(slug).to be_nil
   end
 
+  it 'does not treat non-qualifying answers as selected' do
+    profile('lp-amh · amh-na-pratica-ginecologica', 'Sou estudante de medicina')
+    expect(slug).to be_nil
+  end
+
   it 'lets the team turn the funnel off or on per card' do
     profile('lp-amh · amh-na-pratica-ginecologica')
     pipeline.add_conversation(conversation, pipeline.pipeline_stages.first)
