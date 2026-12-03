@@ -55,3 +55,9 @@ Sem tráfego no momento da virada, registre que ela foi executada e que a entreg
 ## Reversão
 
 Retire o proprietário de produção do Evo antes de restaurar emissores legados. Reconcilie recibos aceitos e tentativas incertas do Evo por ID na trilha do legado antes de permitir novo envio. Volte o endpoint da borda e os consumidores CRA somente após comprovar que o Evo terminou ou reteve os trabalhos em voo: reative os fluxos pelo backup, restaure `crm_enabled`, `resolver_enabled` e `meta_enabled` e religue a publicação RabbitMQ da instância. O legado não qualifica cards que receberam o ID de aquisição nativo; registre quais são. Preserve bancos, versões, filas e históricos para a retomada.
+
+## Dados de correspondência na Meta
+
+As entregas nativas da CRA usam o ID do contato do Evo com HMAC em `external_id`. Conversões com jornada identificada também preservam o ID de visitante que já era enviado. E-mail, nome e sobrenome disponíveis no cadastro são normalizados e enviados com SHA-256.
+
+Nas conversões de site com consentimento de anúncios, o Evo consulta o IP do evento de navegador na base local GeoLite2 City e inclui cidade, estado, país e CEP quando a base retorna esses dados. O caminho local é `vendor/db/GeoLiteCity.mmdb`. A configuração existente `IP_LOOKUP_API_KEY` baixa a base no bootstrap se ela estiver ausente. Verifique a disponibilidade da base nos processos web e Sidekiq antes de validar o enriquecimento em produção. Se a consulta falhar ou a base estiver ausente, a conversão segue com os campos disponíveis. O clique direto para WhatsApp fornece `ctwa_clid` e chega sem IP de navegador.
