@@ -74,11 +74,13 @@ module WhatsappTracking
       WhatsappTrackingDelivery.cancel_visitor!(visitor.id) unless visitor.ads?
 
       event_ads = permission.fetch('ads') && visitor.ads?
+      event_touch = event_ads ? visitor.last_touch.merge(payload.fetch('browser', {})) : {}
       ids = payload.fetch('events').map do |event|
         fingerprint = digest(event)
         row = CraTrackingSiteEvent.create_or_find_by!(event_id: event.fetch('event_id')) do |created|
           created.assign_attributes(visitor: visitor, kind: event.fetch('type'), fingerprint: fingerprint,
-                                    path: event.fetch('path'), ads: event_ads, last_touch: event_ads ? visitor.last_touch : {}, occurred_at: Time.iso8601(event.fetch('occurred_at')))
+                                    path: event.fetch('path'), ads: event_ads, last_touch: event_touch,
+                                    occurred_at: Time.iso8601(event.fetch('occurred_at')))
         end
         raise Conflict, 'site event conflict' unless row.visitor_id == visitor.id && row.fingerprint == fingerprint
 

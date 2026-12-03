@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'ipaddr'
 require 'time'
 require 'uri'
 
@@ -15,6 +16,7 @@ module WhatsappTracking
     PATH = %r{\A/(?!/)[^?#\\\x00-\x1f]*\z}
     RATE_KEY = /\A[a-f0-9]{64}\z/
     BROWSER_KEYS = %w[fbclid fbp fbc].freeze
+    BROWSER_CONTEXT_KEYS = %w[client_user_agent client_ip_address].freeze
     UTM_KEYS = %w[utm_source utm_medium utm_campaign utm_content utm_term utm_posicionamento utm_placement].freeze
     ONE_DAY = 86_400
 
@@ -46,15 +48,31 @@ module WhatsappTracking
     end
 
     def site_batch(payload)
-      allowed!(payload, %w[version client kind visitor_id consent events first_touch last_touch])
+      allowed!(payload, %w[version client kind visitor_id consent events first_touch last_touch browser])
       events = payload['events']
       ensure!(JourneyMarker::VISITOR_ID.match?(payload['visitor_id']) && events.is_a?(Array) && events.length.between?(1, 20), 'batch')
       permission = consent(payload['consent'])
       entries = events.map { |event| site_event(event) }
       ensure!(entries.pluck('event_id').uniq.length == entries.length, 'duplicate')
       payload.merge('consent' => permission, 'events' => entries,
+                    'browser' => permission['ads'] ? browser_context(payload['browser']) : {},
                     'first_touch' => touch(payload['first_touch'], permission['ads']),
                     'last_touch' => touch(payload['last_touch'], permission['ads']))
+    end
+
+    def browser_context(value)
+      return {} unless value.is_a?(Hash)
+
+      result = {}
+      agent = value['client_user_agent']
+      ip = value['client_ip_address']
+      result['client_user_agent'] = agent if agent.is_a?(String) && /\A[ -~]{1,512}\z/.match?(agent)
+      if ip.is_a?(String) && /\A[0-9a-fA-F:.]{1,45}\z/.match?(ip)
+        result['client_ip_address'] = IPAddr.new(ip).to_s
+      end
+      result
+    rescue IPAddr::InvalidAddressError
+      result
     end
 
     def site_event(event)

@@ -4,6 +4,8 @@ module WhatsappTracking
   # Evaluate inside the source transaction. Persist only delivery identity and
   # minimized event data, so a restart cannot lose a committed conversion.
   class Capture
+    PROFILE_NAME = /\A\p{L}[\p{L}\p{M}]*(?:[ '’-]\p{L}[\p{L}\p{M}]*)*\z/
+
     # Both entry points run inside the write of the source record: nothing here
     # may lose a message or a stage change, so failures stay in a savepoint.
     def self.message(message, reconciling: false)
@@ -107,12 +109,18 @@ module WhatsappTracking
 
       facts = event.merge('account_id' => @inbox_id, 'inbox_id' => @inbox_id,
                           'origin' => attribution[:action_source] == 'business_messaging' ? 'ctwa' : attribution[:action_source])
-      rule_scope.find_each { |rule| evaluate(rule, facts, attribution, acquisition, secret) }
+      rule_scope.find_each do |rule|
+        if rule.published['event_name'] == 'MQL' && event['trigger'] == 'stage_entered'
+          self.class.isolated { evaluate_mql(rule, facts, attribution, acquisition, secret) }
+        else
+          evaluate(rule, facts, attribution, acquisition, secret)
+        end
+      end
       project_site(event, attribution)
       true
     end
 
-    private_class_method :history?, :isolated, :evaluate_message, :evaluate_stage
+    private_class_method :history?, :evaluate_message, :evaluate_stage
 
     private
 
@@ -124,6 +132,20 @@ module WhatsappTracking
 
       signal = event['signal'].presence || acquisition_proof(acquisition) || acquisition&.signal || {}
       attribution_for(event, signal, acquisition, secret)
+    end
+
+    def evaluate_mql(rule, facts, attribution, acquisition, secret)
+      website_facts = facts.merge('origin' => 'website')
+      return unless RuleMatcher.new(rule.published.merge('account_id' => @inbox_id), website_facts).result == :matched
+
+      website = attribution if attribution[:action_source] == 'website'
+      website ||= CraStageAttribution.new(inbox_id: @inbox_id, contact: @contact, acquisition: acquisition).call do |signal|
+        candidate = attribution_for(facts, signal, acquisition, secret)
+        candidate if candidate&.dig(:action_source) == 'website'
+      end
+      return if website&.dig(:client_user_agent).blank?
+
+      evaluate(rule, website_facts, website, acquisition, secret)
     end
 
     def rule_scope
@@ -198,9 +220,14 @@ module WhatsappTracking
       messaging = attribution[:action_source] == 'business_messaging'
       return if (event_name == 'Lead' && messaging) || (event_name == 'LeadSubmitted' && !messaging)
 
+      return if event_name == 'MQL' && (event['trigger'] != 'stage_entered' || attribution[:action_source] != 'website')
+
       qualified = event_name == 'QualifiedLead'
       return if qualified && event['trigger'] != 'stage_entered'
 
+      if attribution[:action_source] == 'website' && attribution[:ads_consent] == true
+        attribution = attribution.merge(profile_first_name_hash: profile_first_name_hash)
+      end
       conversion = CraConversion.new(dedup_secret: secret).attributes(
         phone: @contact.phone_number, occurred_at: event.fetch('occurred_at'), qualified: qualified, **attribution
       )
@@ -211,6 +238,17 @@ module WhatsappTracking
 
       event_id = Digest::SHA256.hexdigest("native-wa-tracking:v1:#{rule.id}:#{scope}")
       conversion.merge(event_id: event_id, event_name: event_name)
+    end
+
+    def profile_first_name_hash
+      name = @contact.additional_attributes&.fetch(Whatsapp::ContactIdentitySync::PUSH_NAME_KEY, nil)
+      return unless name.is_a?(String)
+
+      name = name.strip
+      return unless name.length.between?(2, 80) && PROFILE_NAME.match?(name) && !Whatsapp::ContactIdentitySync.placeholder_name?(name)
+
+      first_name = name.split.first.unicode_normalize(:nfd).downcase.gsub(/[^\p{L}]/, '')
+      Digest::SHA256.hexdigest(first_name) if first_name.length >= 2
     end
 
     def frequency_scope(frequency, event, acquisition)
