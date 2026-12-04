@@ -42,7 +42,7 @@ RSpec.describe CraQualification::Flow do
            else
              { interactiveResponseMessage: { nativeFlowResponseMessage: { paramsJson: { id: id }.to_json } } }
            end
-    message = conversation.messages.create!(inbox: box, content: 'Synthetic selection', message_type: :incoming,
+    message = conversation.messages.create!(inbox: box, content: CraQualification::Interaction.label(id), message_type: :incoming,
                                              source_id: SecureRandom.hex)
     selected = CraQualification::Interaction.selection(message: body)
     2.times { described_class.observe(message, selection: selected) }
@@ -65,7 +65,7 @@ RSpec.describe CraQualification::Flow do
     expect(CraQualificationSession.count).to eq(0)
   end
 
-  %w[militar pensionista aposentado].zip(%w[com sem nenhum]).each do |profile, diagnosis|
+  %w[pensionista aposentado].zip(%w[sem nenhum]).each do |profile, diagnosis|
     it "accepts #{profile}, accepts #{diagnosis} only for the current question and closes once" do
       entry
       session = CraQualificationSession.sole
@@ -97,6 +97,38 @@ RSpec.describe CraQualification::Flow do
     end
   end
 
+  it 'asks for military status and closes reserve without diagnosis or qualification' do
+    entry
+    sweep
+    session = CraQualificationSession.sole
+    choose(session, 'militar', format: :list)
+    sweep
+    expect(session.reload).to have_attributes(step: 'military_status', state: 'waiting', qualified: false)
+    endpoint, payload = CraQualification::Interaction.request(session.step, session.token)
+    expect(endpoint).to eq('sendButtons')
+    expect(payload.fetch(:title)).to eq('Você está na reserva ou na reforma?')
+    expect(payload.fetch(:buttons).pluck(:displayText)).to eq(['Na reserva', 'Na reforma'])
+    choose(session, 'com', format: :native)
+    expect(session.step).to eq('military_status')
+    choose(session, 'reserva', format: :native)
+    sweep
+    expect(session.reload).to have_attributes(step: 'closing', state: 'done', qualified: false)
+    expect(provider).not_to have_received(:send_cra_qualification).with(anything, 'diagnosis', anything)
+    expect(provider).not_to have_received(:send_cra_qualification).with(anything, 'reform_diagnosis', anything)
+    expect(WhatsappTrackingDelivery.count).to eq(0)
+  end
+
+  it 'asks for military status when a pre-deploy military session answers its diagnosis' do
+    entry
+    sweep
+    session = CraQualificationSession.sole
+    choose(session, 'militar', format: :list)
+    session.update!(step: 'diagnosis')
+    sweep
+    choose(session, 'com', format: :native)
+    expect(session).to have_attributes(step: 'military_status', state: 'pending', qualified: false)
+  end
+
   it 'stops on a reply by the team on the phone' do
     entry
     sweep
@@ -119,7 +151,7 @@ RSpec.describe CraQualification::Flow do
     expect(provider).to have_received(:send_cra_qualification).once
   end
 
-  it 'moves a returning CTWA contact to qualification and captures QualifiedLead once' do
+  it 'moves a returning CTWA contact to qualification and captures QualifiedLead and MQL once' do
     entry
     allow(WhatsappTracking::DeliveryMode).to receive(:capture_inbox_ids).and_return([box.id])
     allow(ENV).to receive(:[]).and_call_original
@@ -138,13 +170,28 @@ RSpec.describe CraQualification::Flow do
       'trigger' => 'stage_entered', 'event_name' => 'QualifiedLead', 'frequency' => 'contact',
       'mode' => 'production', 'destination_id' => destination.id, 'filters' => { 'stage_id' => target.id, 'origin' => 'ctwa' }
     }).publish!
+    site_destination = WhatsappTrackingDestination.create!(inbox: box, name: 'Synthetic Website',
+                                                            dataset_id: WhatsappTracking::CraConversion::WEBSITE_DATASET,
+                                                            credential_ref: 'WHATSAPP_TRACKING_META_TEST_TOKEN')
+    WhatsappTrackingRule.create!(inbox: box, name: 'MQL', draft: {
+      'trigger' => 'stage_entered', 'event_name' => 'MQL', 'frequency' => 'contact',
+      'mode' => 'production', 'destination_id' => site_destination.id, 'filters' => { 'stage_id' => target.id, 'origin' => 'website' }
+    }).publish!
     sweep
     choose(CraQualificationSession.sole, 'militar', format: :list)
     sweep
+    choose(CraQualificationSession.sole, 'reforma', format: :native)
+    sweep
+    expect(CraQualificationSession.sole).to have_attributes(step: 'reform_diagnosis', state: 'waiting', qualified: false)
     choose(CraQualificationSession.sole, 'com', format: :native)
     3.times { sweep }
     expect(item.reload.pipeline_stage_id).to eq(target.id)
-    delivery = WhatsappTrackingDelivery.sole
+    deliveries = WhatsappTrackingDelivery.all.group_by { |row| row.event.fetch('event_name') }
+    expect(deliveries.keys).to contain_exactly('QualifiedLead', 'MQL')
+    mql = deliveries.fetch('MQL').sole
+    expect(mql.dataset_id).to eq(site_destination.dataset_id)
+    expect(mql.event).to include('action_source' => 'system_generated')
+    delivery = deliveries.fetch('QualifiedLead').sole
     expect(delivery).to have_attributes(mode: 'production', dataset_id: destination.dataset_id)
     expect(delivery.event).to include('event_name' => 'QualifiedLead')
     expect(delivery.event.dig('user_data', 'ctwa_clid')).to eq('synthetic_click')

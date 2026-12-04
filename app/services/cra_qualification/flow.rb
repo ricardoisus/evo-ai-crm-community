@@ -64,16 +64,35 @@ module CraQualification
 
       answer = selection.split('-').last
       if session.step == 'profile' && Interaction::PROFILES.key?(answer)
-        queue_step(session, Interaction::ELIGIBLE_PROFILES.include?(answer) ? 'diagnosis' : 'closing')
-      elsif session.step == 'diagnosis' && Interaction::DIAGNOSES.key?(answer)
-        queue_step(session, 'closing', qualified: answer != 'nenhum')
+        queue_step(session, step_after_profile(answer))
+      elsif session.step == 'military_status' && Interaction::MILITARY_STATUSES.key?(answer)
+        queue_step(session, answer == 'reforma' ? 'reform_diagnosis' : 'closing')
+      elsif session.step.in?(%w[diagnosis reform_diagnosis]) && Interaction::DIAGNOSES.key?(answer)
+        if session.step == 'diagnosis' && legacy_military_profile?(session)
+          queue_step(session, 'military_status')
+        else
+          queue_step(session, 'closing', qualified: answer != 'nenhum')
+        end
       end
+    end
+
+    def self.step_after_profile(answer)
+      return 'military_status' if answer == 'militar'
+      return 'diagnosis' if Interaction::DIRECT_DIAGNOSIS_PROFILES.include?(answer)
+
+      'closing'
+    end
+
+    def self.legacy_military_profile?(session)
+      # Older sessions could already be waiting for a diagnosis after selecting Militar inativo.
+      session.conversation.messages.incoming.where('created_at >= ?', session.created_at)
+             .exists?(content: Interaction::PROFILES.fetch('militar'))
     end
 
     def self.queue_step(session, step, qualified: false)
       session.update!(step: step, state: 'pending', token: SecureRandom.hex(12), qualified: qualified)
       session
     end
-    private_class_method :eligible_entry?, :advance, :queue_step
+    private_class_method :eligible_entry?, :advance, :step_after_profile, :legacy_military_profile?, :queue_step
   end
 end
