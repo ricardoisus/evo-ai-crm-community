@@ -3,6 +3,7 @@
 module CraQualification
   module Interaction
     PROFILE = 'Qual opção melhor representa sua situação hoje?'
+    MILITARY_STATUS = 'Você está na reserva ou na reforma?'
     DIAGNOSIS = 'Você possui alguma doença grave registrada em laudo ou relatório médico?'
     CLOSING = "A equipe de atendimento do CR Advogados vai entrar em contato com você em breve.\n\n" \
               'Enquanto isso, salve nosso contato para não perder nenhuma atualização importante sobre o seu atendimento.'
@@ -13,7 +14,11 @@ module CraQualification
       'ativa' => 'Servidor público ou militar na ativa',
       'outra' => 'Outra situação'
     }.freeze
-    ELIGIBLE_PROFILES = %w[militar pensionista aposentado].freeze
+    DIRECT_DIAGNOSIS_PROFILES = %w[pensionista aposentado].freeze
+    MILITARY_STATUSES = {
+      'reserva' => 'Na reserva',
+      'reforma' => 'Na reforma'
+    }.freeze
     DIAGNOSES = {
       'com' => 'Sim, com documento',
       'sem' => 'Sim, sem documento',
@@ -50,17 +55,23 @@ module CraQualification
           { title: short, rowId: "craq-#{token}-#{id}" }.merge(description.present? ? { description: description } : {})
         end
         ['sendList', { title: '', description: PROFILE, buttonText: 'Ver opções', footerText: '', sections: [{ title: 'Opções', rows: rows }] }]
-      when 'diagnosis'
-        buttons = DIAGNOSES.map { |id, title| { type: 'reply', displayText: title, id: "craq-#{token}-#{id}" } }
-        ['sendButtons', { title: DIAGNOSIS, buttons: buttons }]
+      when 'military_status'
+        button_request(MILITARY_STATUS, MILITARY_STATUSES, token)
+      when 'diagnosis', 'reform_diagnosis'
+        button_request(DIAGNOSIS, DIAGNOSES, token)
       when 'closing'
         ['sendText', { text: CLOSING }]
       end
     end
 
+    def button_request(question, options, token)
+      buttons = options.map { |id, title| { type: 'reply', displayText: title, id: "craq-#{token}-#{id}" } }
+      ['sendButtons', { title: question, buttons: buttons }]
+    end
+
     def label(selection)
       answer = selection.split('-').last
-      PROFILES[answer] || DIAGNOSES[answer]
+      PROFILES[answer] || MILITARY_STATUSES[answer] || DIAGNOSES[answer]
     end
   end
 end
