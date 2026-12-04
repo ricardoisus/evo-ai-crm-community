@@ -33,6 +33,7 @@ module WhatsappTracking
       rule!('CRA · QualifiedLead site', 'stage_entered', 'QualifiedLead', web, 'website', qualification)
       rule!('CRA · QualifiedLead chat', 'stage_entered', 'QualifiedLead', web, 'chat', qualification)
       rule!('CRA · QualifiedLead CTWA', 'stage_entered', 'QualifiedLead', messages, 'ctwa', qualification)
+      rule!('CRA · MQL CTWA', 'stage_entered', 'MQL', messages, 'ctwa', qualification)
       rule!('CRA · MQL site', 'stage_entered', 'MQL', web, 'website', qualification)
     end
 
