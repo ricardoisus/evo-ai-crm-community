@@ -97,7 +97,42 @@ RSpec.describe WhatsappTracking::Capture do
     expect(WhatsappTrackingDelivery.sole.event).to include('event_name' => 'QualifiedLead')
   end
 
-  it 'adds one website MQL to a WhatsApp qualification only with a verified browser journey' do
+  it 'sends one enriched CRM MQL when a WhatsApp ad lead without a site visit is qualified' do
+    contact.update!(email: 'Lead@Example.com',
+                    additional_attributes: { Whatsapp::ContactIdentitySync::PUSH_NAME_KEY => 'José da Silva' },
+                    phone_number: '+5521999990000')
+    site_target = WhatsappTrackingDestination.create!(inbox: inbox, name: 'Website', dataset_id: WhatsappTracking::CraConversion::WEBSITE_DATASET,
+                                                      credential_ref: 'WHATSAPP_TRACKING_META_TEST_TOKEN')
+    user = User.create!(email: 'crm-mql@example.com', name: 'Stage tester')
+    pipeline = Pipeline.create!(name: 'Tracking pipeline', created_by: user)
+    initial = pipeline.pipeline_stages.create!(name: 'Entrada', position: 1)
+    qualified = pipeline.pipeline_stages.create!(name: 'Pré-Qualificado', position: 2)
+    allow(WhatsappTracking::DeliveryMode).to receive(:production_inbox_ids).and_return([inbox.id])
+    WhatsappTrackingRule.create!(inbox: inbox, name: 'MQL', draft: {
+      trigger: 'stage_entered', event_name: 'MQL', mode: 'production', frequency: 'contact',
+      destination_id: site_target.id, filters: { origin: 'website', stage_id: qualified.id }
+    }).publish!
+    Message.create!(inbox: inbox, conversation: conversation, message_type: 'incoming', source_id: 'crm-mql-ad',
+                    content: 'Synthetic private case', content_attributes: { lead_acquisition: signal })
+    item = PipelineItem.create!(pipeline: pipeline, pipeline_stage: initial, conversation: conversation)
+    2.times do
+      item.update!(pipeline_stage: initial)
+      item.update!(pipeline_stage: qualified)
+    end
+
+    row = WhatsappTrackingDelivery.sole
+    hash = ->(value) { [Digest::SHA256.hexdigest(value)] }
+    expect(row).to have_attributes(mode: 'production', status: 'pending', dataset_id: site_target.dataset_id)
+    expect(row.event).to include('event_name' => 'MQL', 'action_source' => 'system_generated',
+                                 'custom_data' => { 'event_source' => 'crm', 'lead_event_source' => 'Evo CRM' })
+    expect(row.event['user_data']).to include('ph' => hash.call('5521999990000'), 'em' => hash.call('lead@example.com'),
+                                              'fn' => hash.call('josé'), 'ln' => hash.call('silva'),
+                                              'st' => hash.call('rj'), 'country' => hash.call('br'))
+    expect(row.event['user_data']['external_id'].first).to match(/\A[a-f0-9]{64}\z/)
+    expect(row.event.to_json).not_to include('Synthetic private case', 'synthetic_click', '5521999990000')
+  end
+
+  it 'does not repeat the MQL when a browser journey appears after the CRM one' do
     visitor_id = 'a' * 48
     site_target = WhatsappTrackingDestination.create!(inbox: inbox, name: 'Website', dataset_id: WhatsappTracking::CraConversion::WEBSITE_DATASET,
                                                       credential_ref: 'WHATSAPP_TRACKING_META_TEST_TOKEN')
@@ -111,7 +146,8 @@ RSpec.describe WhatsappTracking::Capture do
                     content: 'Synthetic acquisition', content_attributes: { lead_acquisition: signal })
     item = PipelineItem.create!(pipeline: pipeline, pipeline_stage: initial, conversation: conversation)
     item.update!(pipeline_stage: qualified)
-    expect(WhatsappTrackingDelivery.sole.event).to include('event_name' => 'QualifiedLead', 'action_source' => 'business_messaging')
+    expect(WhatsappTrackingDelivery.all.map { |row| row.event.values_at('event_name', 'action_source') })
+      .to contain_exactly(%w[QualifiedLead business_messaging], %w[MQL system_generated])
 
     WhatsappTracking::CraSiteIntake.new(secret: 'synthetic-dedup-secret').call({
       'kind' => 'site_batch', 'visitor_id' => visitor_id,
@@ -128,7 +164,18 @@ RSpec.describe WhatsappTracking::Capture do
     end
     expect(WhatsappTrackingDelivery.count).to eq(2)
     mql = WhatsappTrackingDelivery.find_by!(dataset_id: site_target.dataset_id)
-    expect(mql.event).to include('event_name' => 'MQL', 'action_source' => 'website')
+    expect(mql.event).to include('event_name' => 'MQL', 'action_source' => 'system_generated')
+  end
+
+  it 'keeps the website MQL when the browser journey is proven at qualification time' do
+    attribution = { action_source: 'website', ads_consent: true, client_user_agent: 'Synthetic browser' }
+    capture = described_class.new(inbox.id, contact)
+    rule = instance_double(WhatsappTrackingRule, published: { 'trigger' => 'stage_entered', 'event_name' => 'MQL' })
+    expect(capture).to receive(:evaluate).with(rule, hash_including('origin' => 'website'), attribution, nil, 'secret')
+    expect(capture).not_to receive(:evaluate_crm_mql)
+
+    capture.send(:evaluate_mql, rule, { 'account_id' => inbox.id, 'inbox_id' => inbox.id, 'trigger' => 'stage_entered' },
+                 attribution, nil, 'secret')
   end
 
   it 'reconciles a provider message that arrives before the site click and stops processing revoked visitors' do

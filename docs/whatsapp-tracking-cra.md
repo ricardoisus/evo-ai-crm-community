@@ -55,3 +55,8 @@ Sem tráfego no momento da virada, registre que ela foi executada e que a entreg
 ## Reversão
 
 Retire o proprietário de produção do Evo antes de restaurar emissores legados. Reconcilie recibos aceitos e tentativas incertas do Evo por ID na trilha do legado antes de permitir novo envio. Volte o endpoint da borda e os consumidores CRA somente após comprovar que o Evo terminou ou reteve os trabalhos em voo: reative os fluxos pelo backup, restaure `crm_enabled`, `resolver_enabled` e `meta_enabled` e religue a publicação RabbitMQ da instância. O legado não qualifica cards que receberam o ID de aquisição nativo; registre quais são. Preserve bancos, versões, filas e históricos para a retomada.
+
+## MQL
+
+Na entrada em `Pré-Qualificado`, a regra `CRA · MQL site` envia um `MQL` por contato ao dataset do site. Com jornada de navegador comprovada o evento é `website`. Sem ela (lead de anúncio de WhatsApp) é um evento de CRM (`system_generated`, `lead_event_source: Evo CRM`), com telefone, e-mail, nome do perfil, UF pelo DDD, país e identificador externo em hash. Nada da conversa ou das respostas da triagem é enviado. No dataset de mensagens a medição continua sendo `QualifiedLead`.
+

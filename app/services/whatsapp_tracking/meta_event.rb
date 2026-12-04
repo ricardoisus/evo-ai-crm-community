@@ -24,6 +24,7 @@ module WhatsappTracking
       }
       result[:messaging_channel] = 'whatsapp' if source == 'business_messaging'
       result[:event_source_url] = website_url if source == 'website'
+      result[:custom_data] = { event_source: 'crm', lead_event_source: 'Evo CRM' } if source == 'system_generated'
       result
     end
 
@@ -35,9 +36,9 @@ module WhatsappTracking
 
     def validate!
       raise ArgumentError, 'invalid Meta event' unless EVENT_NAME.match?(@event_name) && /\A[a-f0-9]{64}\z/.match?(@event_id)
-      raise ArgumentError, 'unsupported action source' unless %w[website chat business_messaging].include?(source)
+      raise ArgumentError, 'unsupported action source' unless %w[website chat business_messaging system_generated].include?(source)
       if source != 'business_messaging' && @attribution[:ads_consent] != true &&
-         !(source == 'chat' && @attribution[:ad_referral_verified] == true)
+         !(%w[chat system_generated].include?(source) && @attribution[:ad_referral_verified] == true)
         raise ArgumentError, 'missing advertising consent'
       end
       raise ArgumentError, 'Lead requires website or chat' if source == 'business_messaging' && @event_name == 'Lead'
@@ -61,13 +62,19 @@ module WhatsappTracking
         %i[fbp fbc].each do |key|
           data[key] = @attribution[key] if BROWSER_ID.match?(@attribution[key])
         end
-        if source == 'website'
-          data.merge!(@attribution.slice(:client_user_agent, :client_ip_address).compact)
-          first_name_hash = @attribution[:profile_first_name_hash]
-          data[:fn] = [first_name_hash] if /\A[a-f0-9]{64}\z/.match?(first_name_hash)
-        end
+        data.merge!(@attribution.slice(:client_user_agent, :client_ip_address).compact) if source == 'website'
+        data.merge!(profile_data) if %w[website system_generated].include?(source)
         data
       end
+    end
+
+    def profile_data
+      keys = { fn: :profile_first_name_hash }
+      keys.merge!(ln: :profile_last_name_hash, em: :email_hash, st: :state_hash, country: :country_hash) if source == 'system_generated'
+      keys.filter_map do |key, name|
+        value = @attribution[name]
+        [key, [value]] if /\A[a-f0-9]{64}\z/.match?(value)
+      end.to_h
     end
 
     def website_url

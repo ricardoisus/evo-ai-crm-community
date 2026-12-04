@@ -147,9 +147,31 @@ module WhatsappTracking
         candidate = attribution_for(facts, signal, acquisition, secret)
         candidate if candidate&.dig(:action_source) == 'website'
       end
-      return if website&.dig(:client_user_agent).blank?
+      return evaluate(rule, website_facts, website, acquisition, secret) if website&.dig(:client_user_agent).present?
 
-      evaluate(rule, website_facts, website, acquisition, secret)
+      evaluate_crm_mql(rule, website_facts, website || attribution, acquisition, secret)
+    end
+
+    # Without a browser journey (WhatsApp ad leads never open the site) the
+    # qualification is reported to the same dataset as a CRM event. It needs the
+    # same proof of origin: a verified ad click or referral, or advertising consent.
+    def evaluate_crm_mql(rule, facts, proof, acquisition, secret)
+      return unless proof[:action_source] == 'business_messaging' || proof[:ads_consent] == true ||
+                    proof[:ad_referral_verified] == true
+
+      setup = rule.published
+      target = WhatsappTrackingDestination.find_by(id: setup['destination_id'], inbox_id: @inbox_id)
+      return unless target&.dataset_id == CraConversion::WEBSITE_DATASET
+
+      scope = frequency_scope(setup['frequency'], facts, acquisition)
+      return if scope.blank?
+
+      conversion = {
+        dataset_id: target.dataset_id, event_name: 'MQL', occurred_at: facts.fetch('occurred_at'),
+        event_id: Digest::SHA256.hexdigest("native-wa-tracking:v1:#{rule.id}:#{scope}"),
+        attribution: CraCrmProfile.new(contact: @contact, secret: secret).attribution(proof)
+      }
+      deliver(rule, setup, facts, target, conversion, proof[:consent_visitor_id])
     end
 
     def rule_scope
@@ -176,10 +198,14 @@ module WhatsappTracking
       conversion = convert(rule, setup, facts, attribution, acquisition, secret)
       return unless conversion && conversion[:dataset_id] == target.dataset_id
 
+      deliver(rule, setup, facts, target, conversion, attribution[:consent_visitor_id])
+    end
+
+    def deliver(rule, setup, facts, target, conversion, consent_visitor_id)
       context = { rule_id: rule.id, rule_name: rule.name, rule_trigger: setup['trigger'], stage_id: facts['stage_id'] }
       delivery = { inbox_id: @inbox_id, credential_ref: target.credential_ref, context: context, **conversion }
       if setup['mode'] == 'production' && DeliveryMode.production_inbox_ids.include?(@inbox_id)
-        WhatsappTrackingDelivery.enqueue!(**delivery, consent_visitor_id: attribution[:consent_visitor_id])
+        WhatsappTrackingDelivery.enqueue!(**delivery, consent_visitor_id: consent_visitor_id)
       else
         WhatsappTrackingDelivery.observe!(**delivery)
       end
