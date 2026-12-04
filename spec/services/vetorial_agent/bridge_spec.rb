@@ -145,7 +145,8 @@ RSpec.describe 'Vetorial agent durable bridge' do
   it 'rechecks at delivery and discards a stale message before provider call' do
     incoming
     bridge.call(command(text: 'Rascunho'))
-    incoming('Chegou mensagem nova')
+    conversation.messages.create!(inbox: box, source: :imported, message_type: :outgoing, content: 'Eu assumi',
+                                  content_attributes: { evolution_origin: 'human_device' })
     expect(VetorialAgent::Transport).not_to receive(:new)
     VetorialAgent::SendJob.perform_now(VetorialAgent::Command.last.id)
     expect(VetorialAgent::Command.last.status).to eq('discarded')
