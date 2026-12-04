@@ -57,10 +57,17 @@ class VetorialAgent::Bridge
                else
                  VetorialAgent::Policy.allowed?(@conversation) && !state.paused
                end
-    raise Rejected unless eligible && state.version == data['version']
+    raise Rejected unless eligible && version_accepted?(state, data)
     raise ArgumentError unless valid_key?(data)
 
     state
+  end
+
+  # A reply already being delivered survives new messages from the contact; everything else needs the current version.
+  def version_accepted?(state, data)
+    return state.reply_current?(data['version']) if %w[send typing handoff].include?(data['kind'])
+
+    state.version == data['version']
   end
 
   def valid_key?(data)

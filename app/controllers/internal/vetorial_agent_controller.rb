@@ -28,7 +28,7 @@ class Internal::VetorialAgentController < ActionController::API
     items = VetorialAgent::PipelineCard.new(@conversation).items.to_a
     item = items.first
     {
-      version: state.version, paused: state.paused, allowed: VetorialAgent::Policy.allowed?(@conversation),
+      version: state.version, reply_floor: state.reply_floor, paused: state.paused, allowed: VetorialAgent::Policy.allowed?(@conversation),
       analysis_allowed: VetorialAgent::Policy.analysis_eligible?(@conversation),
       eligible: VetorialAgent::Policy.eligible?(@conversation), nome_contato: @conversation.contact.name,
       funil: VetorialAgent::Funnel.new(@conversation.contact, items).slug,
