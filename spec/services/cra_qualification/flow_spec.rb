@@ -65,6 +65,20 @@ RSpec.describe CraQualification::Flow do
     expect(CraQualificationSession.count).to eq(0)
   end
 
+  it 'starts for an ad referral without a click ID and hands a qualified answer to the team' do
+    entry(signal.except('ctwa_clid', 'tracking_click_verified').merge('source' => 'none', 'tracking_ad_referral' => true))
+    sweep
+    session = CraQualificationSession.sole
+    expect(session).to have_attributes(step: 'profile', state: 'waiting')
+    choose(session, 'pensionista', format: :list)
+    sweep
+    choose(session.reload, 'com', format: :native)
+    2.times { sweep }
+    expect(session.reload).to have_attributes(step: 'closing', state: 'human', qualified: true)
+    expect(provider).to have_received(:send_cra_qualification).with(anything, 'closing', anything).once
+    expect(WhatsappTrackingDelivery.count).to eq(0)
+  end
+
   %w[pensionista aposentado].zip(%w[sem nenhum]).each do |profile, diagnosis|
     it "accepts #{profile}, accepts #{diagnosis} only for the current question and closes once" do
       entry
