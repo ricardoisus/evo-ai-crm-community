@@ -44,11 +44,16 @@ module CraQualification
     def self.eligible_entry?(conversation, message, since)
       signal = message.content_attributes['lead_acquisition'] || {}
       message.incoming? && conversation.open? && conversation.assignee_id.nil? && conversation.created_at >= since &&
-        signal['source'] == 'ctwa' && signal['tracking_click_verified'] == true &&
-        signal['provider_message_id'] == message.source_id && Time.iso8601(signal.fetch('occurred_at')) >= since &&
+        ad_entry?(signal) && signal['provider_message_id'] == message.source_id && Time.iso8601(signal.fetch('occurred_at')) >= since &&
         conversation.messages.where.not(id: message.id).all? { |prior| greeting?(prior) && prior.created_at >= 2.minutes.ago }
     rescue ArgumentError, KeyError
       false
+    end
+
+    # WhatsApp sometimes omits the click ID. The ad referral of the message still
+    # proves the origin; moving the card and reporting to Meta keep requiring the ID.
+    def self.ad_entry?(signal)
+      (signal['source'] == 'ctwa' && signal['tracking_click_verified'] == true) || signal['tracking_ad_referral'] == true
     end
 
     def self.advance(session, message, selection)
@@ -93,6 +98,6 @@ module CraQualification
       session.update!(step: step, state: 'pending', token: SecureRandom.hex(12), qualified: qualified)
       session
     end
-    private_class_method :eligible_entry?, :advance, :step_after_profile, :legacy_military_profile?, :queue_step
+    private_class_method :eligible_entry?, :ad_entry?, :advance, :step_after_profile, :legacy_military_profile?, :queue_step
   end
 end
