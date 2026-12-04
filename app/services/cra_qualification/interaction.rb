@@ -2,6 +2,9 @@
 
 module CraQualification
   module Interaction
+    WELCOME = "Olá! Seja bem-vindo(a) ao CR Advogados! ⚖️\n\n" \
+              "Para que possamos entender melhor o seu caso e orientá-lo, vamos fazer algumas perguntas iniciais.\n\n" \
+              '*Basta selecionar as opções que correspondem à sua situação.*'
     PROFILE = 'Qual opção melhor representa sua situação hoje?'
     MILITARY_STATUS = 'Você está na reserva ou na reforma?'
     DIAGNOSIS = 'Você possui alguma doença grave registrada em laudo ou relatório médico?'
@@ -43,6 +46,8 @@ module CraQualification
 
     def request(step, token)
       case step
+      when 'welcome'
+        ['sendText', { text: WELCOME }]
       when 'profile'
         rows = PROFILES.map do |id, title|
           # Legacy lists limit row titles to 24 characters.

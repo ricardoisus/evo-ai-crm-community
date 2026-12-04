@@ -57,6 +57,15 @@ RSpec.describe LeadAutomations::CraSignalExtractor do
     expect(referral(conversionDelaySeconds: { low: 1 })[:signal]['click']).to eq('device_os' => 'android')
   end
 
+  it 'marks an ad entry from the conversion context when the ad referral is missing' do
+    [{ conversionSource: 'FB_Ads' }, { entryPointConversionSource: 'ctwa_ad' }].each do |context|
+      expect(extract({ conversation: 'Synthetic' }, contextInfo: context)[:signal]).to include('tracking_ad_entry' => true)
+    end
+    [{}, { entryPointConversionSource: 'click_to_chat_link' }, { entryPointConversionSource: 'post_cta' }].each do |context|
+      expect(extract({ conversation: 'Synthetic' }, contextInfo: context)[:signal]).not_to have_key('tracking_ad_entry')
+    end
+  end
+
   it 'records no click signals outside an ad referral' do
     result = referral({ sourceType: 'post', mediaType: 1 }, conversionDelaySeconds: 5)
 

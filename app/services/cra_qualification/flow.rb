@@ -26,7 +26,7 @@ module CraQualification
         if session
           advance(session, message, selection)
         elsif eligible_entry?(conversation, message, since)
-          CraQualificationSession.create!(conversation: conversation, entry_message: message, step: 'profile',
+          CraQualificationSession.create!(conversation: conversation, entry_message: message, step: 'welcome',
                                           state: 'pending', token: SecureRandom.hex(12), expires_at: 24.hours.from_now)
         end
       end
@@ -50,16 +50,17 @@ module CraQualification
       false
     end
 
-    # WhatsApp sometimes omits the click ID. The ad referral of the message still
-    # proves the origin; moving the card and reporting to Meta keep requiring the ID.
+    # WhatsApp sometimes omits the click ID, or the whole ad referral. The ad context
+    # of the message still proves the origin; moving the card and reporting to Meta
+    # keep requiring the ID.
     def self.ad_entry?(signal)
-      (signal['source'] == 'ctwa' && signal['tracking_click_verified'] == true) || signal['tracking_ad_referral'] == true
+      (signal['source'] == 'ctwa' && signal['tracking_click_verified'] == true) || signal.values_at('tracking_ad_referral', 'tracking_ad_entry').include?(true)
     end
 
     def self.advance(session, message, selection)
       return if session.state.in?(%w[done human]) || message.source_id == session.provider_id
 
-      return if session.step == 'profile' && session.entry_message && session.entry_message.created_at >= 2.minutes.ago && greeting?(message)
+      return if session.step.in?(%w[welcome profile]) && session.entry_message && session.entry_message.created_at >= 2.minutes.ago && greeting?(message)
 
       if message.outgoing? || session.expires_at <= Time.current
         session.update!(state: 'human')
