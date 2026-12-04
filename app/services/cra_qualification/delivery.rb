@@ -92,17 +92,25 @@ module CraQualification
       rule = LeadAutomations::CraAcquisition.rule_for(@conversation.inbox)
       return handoff unless rule&.active?
 
-      acquisition = LeadAcquisitionScopeEvent.find_by(scope_key: 'client:cra', message_id: @session.entry_message_id)
-      return unless acquisition
+      entry = @session.entry_message
+      signal = entry.content_attributes.fetch('lead_acquisition', {})
+      return handoff unless signal['source'] == 'ctwa' && signal['provider_message_id'] == entry.source_id &&
+                            signal['instance_id'] == LeadAutomations::CraAcquisition::INSTANCE_ID &&
+                            signal['tracking_click_verified'] == true && WhatsappTracking::MetaEvent::CLICK_ID.match?(signal['ctwa_clid'])
 
       cards = PipelineItem.active.where(pipeline_id: rule.pipeline_id, primary_contact_id: @conversation.contact_id)
-                          .where("custom_fields #>> '{cra_projection,scope_event_id}' = ?", acquisition.id.to_s).lock.limit(2).to_a
-      return if cards.empty?
-      return handoff unless cards.one?
+      acquisition = LeadAcquisitionScopeEvent.find_by(scope_key: 'client:cra', contact_id: @conversation.contact_id)
+      return unless acquisition
 
-      card = cards.first
+      projected = cards.where("custom_fields #>> '{cra_projection,scope_event_id}' = ?", acquisition.id.to_s).lock.limit(2).to_a
+      candidates = projected.presence || cards.lock.limit(2).to_a
+      return if candidates.empty?
+      return handoff unless candidates.one?
+
+      card = candidates.first
       stage = PipelineStage.where(pipeline_id: rule.pipeline_id).where('lower(name) = ?', 'pré-qualificado').sole
       if card.pipeline_stage_id == rule.pipeline_stage_id && card.pipeline_stage_id != stage.id
+        card.cra_qualification_signal = signal
         return handoff unless card.move_to_stage(stage)
       elsif card.pipeline_stage_id != stage.id
         return handoff

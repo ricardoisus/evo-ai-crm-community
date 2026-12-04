@@ -87,7 +87,7 @@ module WhatsappTracking
 
       new(inbox_id, item.contact).call(
         'trigger' => 'stage_entered', 'occurrence_id' => "#{item.id}:#{item.updated_at.iso8601(6)}:#{current}",
-        'occurred_at' => item.updated_at, 'pipeline_id' => item.pipeline_id, 'stage_id' => current, 'from_stage_id' => previous
+        'occurred_at' => item.updated_at, 'qualification_signal' => item.cra_qualification_signal, 'pipeline_id' => item.pipeline_id, 'stage_id' => current, 'from_stage_id' => previous
       )
     end
 
@@ -110,7 +110,7 @@ module WhatsappTracking
       facts = event.merge('account_id' => @inbox_id, 'inbox_id' => @inbox_id,
                           'origin' => attribution[:action_source] == 'business_messaging' ? 'ctwa' : attribution[:action_source])
       rule_scope.find_each do |rule|
-        if rule.published['event_name'] == 'MQL' && event['trigger'] == 'stage_entered'
+        if rule.published['event_name'] == 'MQL' && rule.published.dig('filters', 'origin') == 'website' && event['trigger'] == 'stage_entered'
           self.class.isolated { evaluate_mql(rule, facts, attribution, acquisition, secret) }
         else
           evaluate(rule, facts, attribution, acquisition, secret)
@@ -126,6 +126,10 @@ module WhatsappTracking
 
     def resolve_attribution(event, acquisition, secret)
       if event['trigger'] == 'stage_entered'
+        signal = event['qualification_signal']
+        verified = attribution_for(event, signal, acquisition, secret) if signal.present?
+        return verified if verified&.dig(:action_source) == 'business_messaging'
+
         return CraStageAttribution.new(inbox_id: @inbox_id, contact: @contact, acquisition: acquisition)
                                   .call { |signal| attribution_for(event, signal, acquisition, secret) }
       end
@@ -220,10 +224,14 @@ module WhatsappTracking
       messaging = attribution[:action_source] == 'business_messaging'
       return if (event_name == 'Lead' && messaging) || (event_name == 'LeadSubmitted' && !messaging)
 
-      return if event_name == 'MQL' && (event['trigger'] != 'stage_entered' || attribution[:action_source] != 'website')
+      return if event_name == 'MQL' && (event['trigger'] != 'stage_entered' || !%w[website business_messaging].include?(attribution[:action_source]))
 
       qualified = event_name == 'QualifiedLead'
       return if qualified && event['trigger'] != 'stage_entered'
+
+      if event_name == 'MQL' && !messaging && attribution[:client_user_agent].blank?
+        return
+      end
 
       if attribution[:action_source] == 'website' && attribution[:ads_consent] == true
         attribution = attribution.merge(profile_first_name_hash: profile_first_name_hash)

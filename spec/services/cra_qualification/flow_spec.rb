@@ -119,33 +119,38 @@ RSpec.describe CraQualification::Flow do
     expect(provider).to have_received(:send_cra_qualification).once
   end
 
-  it 'moves the scoped card and captures exactly one QualifiedLead through the existing callback' do
-    message = entry
+  it 'moves a returning CTWA contact to qualification and captures both conversions once' do
+    entry
     allow(WhatsappTracking::DeliveryMode).to receive(:capture_inbox_ids).and_return([box.id])
     allow(ENV).to receive(:[]).and_call_original
     allow(ENV).to receive(:[]).with('WHATSAPP_TRACKING_CRA_DEDUP_SECRET').and_return('synthetic-dedup-secret')
+    allow(WhatsappTracking::DeliveryMode).to receive(:production_inbox_ids).and_return([box.id])
     rule = instance_double(LeadAutomationRule, active?: true, pipeline_id: pipeline.id, pipeline_stage_id: initial.id)
     allow(LeadAutomations::CraAcquisition).to receive(:rule_for).with(box).and_return(rule)
-    acquisition = LeadAcquisitionScopeEvent.create!(scope_key: 'client:cra', contact_id: contact.id, conversation_id: conversation.id, message_id: message.id,
-                                                     source: 'ctwa', source_key: 'synthetic-acquisition', signal: signal,
+    acquisition = LeadAcquisitionScopeEvent.create!(scope_key: 'client:cra', contact_id: contact.id, source: 'none', source_key: 'synthetic-acquisition', signal: {},
                                                      occurred_at: Time.current, received_at: Time.current)
     item = PipelineItem.create!(pipeline: pipeline, pipeline_stage: initial, primary_contact: contact, conversation: conversation,
                                  custom_fields: { 'cra_projection' => { 'scope_event_id' => acquisition.id } })
     destination = WhatsappTrackingDestination.create!(inbox: box, name: 'Synthetic CTWA',
                                                        dataset_id: WhatsappTracking::CraConversion::MESSAGING_DATASET,
                                                        credential_ref: 'WHATSAPP_TRACKING_META_TEST_TOKEN')
-    tracking = WhatsappTrackingRule.create!(inbox: box, name: 'QualifiedLead', draft: {
-      'trigger' => 'stage_entered', 'event_name' => 'QualifiedLead', 'frequency' => 'contact',
-      'mode' => 'production', 'destination_id' => destination.id, 'filters' => { 'stage_id' => target.id, 'origin' => 'ctwa' }
-    })
-    tracking.publish!
+    %w[QualifiedLead MQL].each do |event_name|
+      WhatsappTrackingRule.create!(inbox: box, name: event_name, draft: {
+        'trigger' => 'stage_entered', 'event_name' => event_name, 'frequency' => 'contact',
+        'mode' => 'production', 'destination_id' => destination.id, 'filters' => { 'stage_id' => target.id, 'origin' => 'ctwa' }
+      }).publish!
+    end
     sweep
     choose(CraQualificationSession.sole, 'militar', format: :list)
     sweep
     choose(CraQualificationSession.sole, 'com', format: :native)
     3.times { sweep }
     expect(item.reload.pipeline_stage_id).to eq(target.id)
-    expect(WhatsappTrackingDelivery.sole.event).to include('event_name' => 'QualifiedLead')
+    deliveries = WhatsappTrackingDelivery.all
+    expect(deliveries.map { |delivery| delivery.event.fetch('event_name') }).to contain_exactly('QualifiedLead', 'MQL')
+    expect(deliveries).to all(have_attributes(mode: 'production', dataset_id: destination.dataset_id))
+    expect(deliveries.map { |delivery| delivery.event.dig('user_data', 'ctwa_clid') }).to all(eq('synthetic_click'))
+    expect(provider).to have_received(:send_cra_qualification).with(anything, 'closing', anything).once
     expect(CraQualificationSession.sole.state).to eq('done')
   end
 end
