@@ -4,7 +4,8 @@ module CraQualification
   module Interaction
     PROFILE = 'Qual opção melhor representa sua situação hoje?'
     DIAGNOSIS = 'Você possui alguma doença grave registrada em laudo ou relatório médico?'
-    CLOSING = 'A equipe de atendimento do CR Advogados vai entrar em contato com você em breve.'
+    CLOSING = "A equipe de atendimento do CR Advogados vai entrar em contato com você em breve.\n\n" \
+              'Enquanto isso, salve nosso contato para não perder nenhuma atualização importante sobre o seu atendimento.'
     PROFILES = {
       'militar' => 'Militar inativo',
       'pensionista' => 'Pensionista de militar',
