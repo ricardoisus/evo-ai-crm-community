@@ -88,7 +88,7 @@ RSpec.describe CraQualification::Flow do
     expect(CraQualificationSession.count).to eq(0)
   end
 
-  it 'starts for an ad referral without a click ID and hands a qualified answer to the team' do
+  it 'starts for an ad referral without a click ID and keeps a qualified answer to be moved' do
     entry(signal.except('ctwa_clid', 'tracking_click_verified').merge('source' => 'none', 'tracking_ad_referral' => true))
     sweep
     session = CraQualificationSession.sole
@@ -97,7 +97,7 @@ RSpec.describe CraQualification::Flow do
     sweep
     choose(session.reload, 'com', format: :native)
     2.times { sweep }
-    expect(session.reload).to have_attributes(step: 'closing', state: 'human', qualified: true)
+    expect(session.reload).to have_attributes(step: 'closing', qualified: true)
     expect(provider).to have_received(:send_cra_qualification).with(anything, 'closing', anything).once
     expect(WhatsappTrackingDelivery.count).to eq(0)
   end
@@ -186,6 +186,109 @@ RSpec.describe CraQualification::Flow do
     sweep
     expect(session.reload.state).to eq('human')
     expect(provider).to have_received(:send_cra_qualification).once
+  end
+
+  describe 'a qualified ad lead without a click ID' do
+    let(:rule) do
+      instance_double(LeadAutomationRule, active?: true, pipeline_id: pipeline.id, pipeline_stage_id: initial.id,
+                                          owner_id: nil, label_ids: [], title_template: 'Lead {{contact_name}}')
+    end
+    let(:site_destination) do
+      WhatsappTrackingDestination.create!(inbox: box, name: 'Synthetic Website',
+                                          dataset_id: WhatsappTracking::CraConversion::WEBSITE_DATASET,
+                                          credential_ref: 'WHATSAPP_TRACKING_META_TEST_TOKEN')
+    end
+    let(:no_click) { signal.except('ctwa_clid', 'tracking_click_verified').merge('source' => 'none') }
+    let(:referral) { no_click.merge('tracking_ad_referral' => true, 'source_id' => '123456') }
+    let(:ad_entry) { no_click.merge('tracking_ad_entry' => true) }
+
+    before do
+      target
+      allow(WhatsappTracking::DeliveryMode).to receive_messages(capture_inbox_ids: [box.id], production_inbox_ids: [box.id])
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with('WHATSAPP_TRACKING_CRA_DEDUP_SECRET').and_return('synthetic-dedup-secret')
+      allow(LeadAutomations::CraAcquisition).to receive(:rule_for).with(box).and_return(rule)
+      [['QualifiedLead', 'chat'], ['MQL', 'website']].each do |event_name, origin|
+        WhatsappTrackingRule.create!(inbox: box, name: event_name, draft: {
+          'trigger' => 'stage_entered', 'event_name' => event_name, 'frequency' => 'contact', 'mode' => 'production',
+          'destination_id' => site_destination.id, 'filters' => { 'stage_id' => target.id, 'origin' => origin }
+        }).publish!
+      end
+    end
+
+    def answer(profile, diagnosis)
+      sweep
+      choose(CraQualificationSession.sole, profile, format: :list)
+      sweep
+      choose(CraQualificationSession.sole, diagnosis, format: :native) if diagnosis
+      3.times { sweep }
+    end
+
+    def cards
+      PipelineItem.where(pipeline_id: pipeline.id)
+    end
+
+    def events
+      WhatsappTrackingDelivery.all.map { |row| row.event.values_at('event_name', 'action_source') }
+    end
+
+    def card_in(stage)
+      PipelineItem.create!(pipeline: pipeline, pipeline_stage: stage, primary_contact: contact, contact: contact)
+    end
+
+    %i[referral ad_entry].each do |kind|
+      it "creates the card in Pré-Qualificado and reports MQL once (#{kind})" do
+        entry(send(kind))
+        answer('pensionista', 'com')
+        expect(cards.sole).to have_attributes(pipeline_stage_id: target.id, primary_contact_id: contact.id)
+        expect(cards.sole.deal_conversations.map(&:conversation_id)).to eq([conversation.id])
+        expect(events).to contain_exactly(%w[QualifiedLead chat], %w[MQL system_generated])
+        expect(WhatsappTrackingDelivery.all.map { |row| row.event['user_data'].keys }.flatten).not_to include('ctwa_clid')
+        expect(CraQualificationSession.sole.state).to eq('done')
+      end
+    end
+
+    it 'moves the card that is still in the entry stage instead of creating another' do
+      card = card_in(initial)
+      entry(ad_entry)
+      answer('pensionista', 'sem')
+      expect(cards.sole).to have_attributes(id: card.id, pipeline_stage_id: target.id)
+      expect(events.map(&:first)).to contain_exactly('QualifiedLead', 'MQL')
+    end
+
+    it 'reports the contact once when the card is already in Pré-Qualificado' do
+      card_in(target)
+      entry(ad_entry)
+      answer('pensionista', 'com')
+      expect(events.map(&:first)).to contain_exactly('QualifiedLead', 'MQL')
+      expect(CraQualificationSession.sole.state).to eq('done')
+    end
+
+    it 'keeps the stage chosen by the team' do
+      later = pipeline.pipeline_stages.create!(name: 'Proposta', position: 3)
+      card = card_in(later)
+      entry(ad_entry)
+      answer('pensionista', 'com')
+      expect(cards.sole).to have_attributes(id: card.id, pipeline_stage_id: later.id)
+      expect(events).to be_empty
+      expect(CraQualificationSession.sole.state).to eq('human')
+    end
+
+    it 'creates no card and no event for a lead that does not qualify' do
+      entry(ad_entry)
+      answer('pensionista', 'nenhum')
+      expect(cards).to be_empty
+      expect(events).to be_empty
+    end
+
+    it 'waits for the acquisition card while a click lead is still being projected' do
+      LeadAcquisitionScopeEvent.create!(scope_key: 'client:cra', contact_id: contact.id, source: 'ctwa', source_key: 'pending-click',
+                                        signal: {}, occurred_at: Time.current, received_at: Time.current)
+      entry
+      answer('pensionista', 'com')
+      expect(cards).to be_empty
+      expect(CraQualificationSession.sole.state).to eq('move')
+    end
   end
 
   it 'moves a returning CTWA contact to qualification and captures QualifiedLead and MQL once' do
