@@ -16,6 +16,11 @@ module WhatsappTracking
       isolated { evaluate_stage(item) }
     end
 
+    # The triage qualified a lead whose card already sits in the qualified stage.
+    def self.qualification(item)
+      isolated { evaluate_stage(item, [nil, item.pipeline_stage_id], Time.current) }
+    end
+
     def self.isolated
       WhatsappTrackingDelivery.transaction(requires_new: true) { yield }
     rescue StandardError => e
@@ -74,11 +79,11 @@ module WhatsappTracking
       fallback
     end
 
-    def self.evaluate_stage(item)
+    def self.evaluate_stage(item, change = item.saved_change_to_pipeline_stage_id, occurred_at = item.updated_at)
       return if item.lead_automation_context
 
-      previous, current = item.saved_change_to_pipeline_stage_id
-      inbox_id = item.conversation&.inbox_id || item.custom_fields&.dig('cra_inbox_id')
+      previous, current = change
+      inbox_id = item.conversation&.inbox_id || item.custom_fields&.dig('cra_inbox_id') || item.cra_qualification_signal&.dig('inbox_id')
       if inbox_id.nil?
         scoped = LeadAutomationRule.kept.find_by(pipeline_id: item.pipeline_id, acquisition_scope_key: 'client:cra', active: true)
         inbox_id = scoped&.conditions&.dig('ctwa', 'inbox_id')
@@ -86,8 +91,8 @@ module WhatsappTracking
       return unless current && inbox_id && cra_inbox?(Inbox.find_by(id: inbox_id))
 
       new(inbox_id, item.contact).call(
-        'trigger' => 'stage_entered', 'occurrence_id' => "#{item.id}:#{item.updated_at.iso8601(6)}:#{current}",
-        'occurred_at' => item.updated_at, 'qualification_signal' => item.cra_qualification_signal, 'pipeline_id' => item.pipeline_id, 'stage_id' => current, 'from_stage_id' => previous
+        'trigger' => 'stage_entered', 'occurrence_id' => "#{item.id}:#{occurred_at.iso8601(6)}:#{current}",
+        'occurred_at' => occurred_at, 'qualification_signal' => item.cra_qualification_signal, 'pipeline_id' => item.pipeline_id, 'stage_id' => current, 'from_stage_id' => previous
       )
     end
 
@@ -130,12 +135,23 @@ module WhatsappTracking
         verified = attribution_for(event, signal, acquisition, secret) if signal.present?
         return verified if verified&.dig(:action_source) == 'business_messaging'
 
-        return CraStageAttribution.new(inbox_id: @inbox_id, contact: @contact, acquisition: acquisition)
-                                  .call { |signal| attribution_for(event, signal, acquisition, secret) }
+        proven = CraStageAttribution.new(inbox_id: @inbox_id, contact: @contact, acquisition: acquisition)
+                                    .call { |candidate| attribution_for(event, candidate, acquisition, secret) }
+        return proven || triage_ad_attribution(event['qualification_signal'])
       end
 
       signal = event['signal'].presence || acquisition_proof(acquisition) || acquisition&.signal || {}
       attribution_for(event, signal, acquisition, secret)
+    end
+
+    # A lead qualified by the triage came from an ad even when WhatsApp sends
+    # neither the click ID nor a resolvable ad: report it as a chat conversion,
+    # matched by hashed contact data. A website journey keeps its consent rules.
+    def triage_ad_attribution(signal)
+      return unless signal && signal['visitor_id'].nil? && signal['instance_id'] == LeadAutomations::CraAcquisition::INSTANCE_ID
+      return unless signal.values_at('tracking_ad_referral', 'tracking_ad_entry').include?(true)
+
+      { action_source: 'chat', ad_referral_verified: true }
     end
 
     def evaluate_mql(rule, facts, attribution, acquisition, secret)

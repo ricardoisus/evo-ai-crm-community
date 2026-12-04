@@ -51,8 +51,7 @@ module CraQualification
     end
 
     # WhatsApp sometimes omits the click ID, or the whole ad referral. The ad context
-    # of the message still proves the origin; moving the card and reporting to Meta
-    # keep requiring the ID.
+    # of the message still proves the origin.
     def self.ad_entry?(signal)
       (signal['source'] == 'ctwa' && signal['tracking_click_verified'] == true) || signal.values_at('tracking_ad_referral', 'tracking_ad_entry').include?(true)
     end
@@ -99,6 +98,6 @@ module CraQualification
       session.update!(step: step, state: 'pending', token: SecureRandom.hex(12), qualified: qualified)
       session
     end
-    private_class_method :eligible_entry?, :ad_entry?, :advance, :step_after_profile, :legacy_military_profile?, :queue_step
+    private_class_method :eligible_entry?, :advance, :step_after_profile, :legacy_military_profile?, :queue_step
   end
 end
