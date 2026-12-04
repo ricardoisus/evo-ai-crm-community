@@ -110,7 +110,7 @@ module WhatsappTracking
       facts = event.merge('account_id' => @inbox_id, 'inbox_id' => @inbox_id,
                           'origin' => attribution[:action_source] == 'business_messaging' ? 'ctwa' : attribution[:action_source])
       rule_scope.find_each do |rule|
-        if rule.published['event_name'] == 'MQL' && rule.published.dig('filters', 'origin') == 'website' && event['trigger'] == 'stage_entered'
+        if rule.published['event_name'] == 'MQL' && event['trigger'] == 'stage_entered'
           self.class.isolated { evaluate_mql(rule, facts, attribution, acquisition, secret) }
         else
           evaluate(rule, facts, attribution, acquisition, secret)
@@ -224,14 +224,10 @@ module WhatsappTracking
       messaging = attribution[:action_source] == 'business_messaging'
       return if (event_name == 'Lead' && messaging) || (event_name == 'LeadSubmitted' && !messaging)
 
-      return if event_name == 'MQL' && (event['trigger'] != 'stage_entered' || !%w[website business_messaging].include?(attribution[:action_source]))
+      return if event_name == 'MQL' && (event['trigger'] != 'stage_entered' || attribution[:action_source] != 'website')
 
       qualified = event_name == 'QualifiedLead'
       return if qualified && event['trigger'] != 'stage_entered'
-
-      if event_name == 'MQL' && !messaging && attribution[:client_user_agent].blank?
-        return
-      end
 
       if attribution[:action_source] == 'website' && attribution[:ads_consent] == true
         attribution = attribution.merge(profile_first_name_hash: profile_first_name_hash)
