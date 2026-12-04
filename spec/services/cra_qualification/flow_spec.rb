@@ -53,6 +53,29 @@ RSpec.describe CraQualification::Flow do
     CraQualification::SweepJob.perform_now
   end
 
+  it 'greets before the first question' do
+    entry
+    sweep
+    expect(provider).to have_received(:send_cra_qualification).with(anything, 'welcome', anything).once.ordered
+    expect(provider).to have_received(:send_cra_qualification).with(anything, 'profile', anything).once.ordered
+    expect(CraQualificationSession.sole).to have_attributes(step: 'profile', state: 'waiting', provider_id: 'provider-profile')
+    expect(conversation.messages.outgoing.order(:created_at).pluck(:content))
+      .to eq([CraQualification::Interaction::WELCOME, CraQualification::Interaction::PROFILE])
+  end
+
+  it 'holds the first question while the greeting is not acknowledged' do
+    allow(provider).to receive(:send_cra_qualification).and_return(nil)
+    entry
+    sweep
+    expect(CraQualificationSession.sole).to have_attributes(step: 'welcome', state: 'inflight')
+    expect(provider).to have_received(:send_cra_qualification).once
+  end
+
+  it 'starts for an ad entry that arrives without the ad referral' do
+    entry(signal.except('ctwa_clid', 'tracking_click_verified').merge('source' => 'none', 'tracking_ad_entry' => true))
+    expect(CraQualificationSession.sole).to have_attributes(step: 'welcome', state: 'pending')
+  end
+
   it 'keeps bio, unknown and website outside the workflow even if a later message carries an ad signal' do
     message = entry({})
     [{ 'source' => 'none' }, { 'source' => 'website' }, signal].each do |source|

@@ -23,6 +23,8 @@ module LeadAutomations
       base[:signal].merge!(ad_fields(ad))
       source_type = ad['sourceType'] || ad['source_type']
       base[:signal]['tracking_ad_referral'] = true if source_type == 'ad' && /\A[0-9]{1,30}\z/.match?(base[:signal]['source_id'])
+      # Some phones send only the conversion context, without the ad referral.
+      base[:signal]['tracking_ad_entry'] = true if context['conversionSource'] == 'FB_Ads' || context['entryPointConversionSource'] == 'ctwa_ad'
       click = source_type == 'ad' ? click_signals(raw, context, ad) : {}
       base[:signal]['click'] = click if click.any?
       base[:signal]['instance_id'] = CraAcquisition::INSTANCE_ID

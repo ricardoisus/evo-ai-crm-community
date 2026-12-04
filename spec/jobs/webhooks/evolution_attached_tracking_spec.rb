@@ -239,7 +239,7 @@ RSpec.describe Webhooks::EvolutionAttachedJob, 'native tracking capture' do
       stub_const('ENV', previous.merge('WHATSAPP_TRACKING_OBSERVE_INBOX_IDS' => ''))
       yield
       stub_const('ENV', previous)
-      flags = %w[tracking_click_verified tracking_ad_referral]
+      flags = %w[tracking_click_verified tracking_ad_referral tracking_ad_entry]
       inbox.messages.reload.each do |message|
         stored = message.content_attributes['lead_acquisition']
         next unless stored

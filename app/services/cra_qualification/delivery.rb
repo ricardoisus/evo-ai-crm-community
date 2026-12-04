@@ -9,13 +9,19 @@ module CraQualification
     end
 
     def call
+      # The greeting is followed at once by the first question.
+      send_next if send_next == 'welcome'
+    end
+
+    private
+
+    # Returns the step that was delivered, if any.
+    def send_next
       # Same lock order as the attached inbox webhook. Commit the send intent
       # before the HTTP call, so stale jobs cannot resend an ambiguous request.
       token = synchronize { claim }
       synchronize { deliver(token) } if token
     end
-
-    private
 
     def synchronize
       @channel.with_lock do
@@ -64,15 +70,18 @@ module CraQualification
       # A matching selection can still prove delivery after a missing acknowledgement.
       return if id.blank?
 
-      state = if @session.step != 'closing'
-                'waiting'
-              elsif @session.qualified
-                'move'
-              else
-                'done'
-              end
-      @session.update!(state: state, provider_id: id)
+      step = @session.step
       store_outgoing(id)
+      @session.update!(step: step == 'welcome' ? 'profile' : step, state: state_after(step), provider_id: id)
+      step
+    end
+
+    def state_after(step)
+      case step
+      when 'welcome' then 'pending'
+      when 'closing' then @session.qualified ? 'move' : 'done'
+      else 'waiting'
+      end
     end
 
     def store_outgoing(id)
