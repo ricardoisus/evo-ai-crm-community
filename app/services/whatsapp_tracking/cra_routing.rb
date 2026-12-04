@@ -36,6 +36,8 @@ module WhatsappTracking
         'No dataset de mensagens o evento é LeadSubmitted, não Lead.' if channel == 'messaging'
       when 'LeadSubmitted'
         'No dataset do site o evento é Lead, não LeadSubmitted.' if channel == 'website'
+      when 'MQL'
+        'Para medir MQL no WhatsApp, use o evento QualifiedLead.' if channel == 'messaging'
       when 'QualifiedLead'
         'QualifiedLead só é registrado com o gatilho Entrada em etapa.' unless setup['trigger'] == 'stage_entered'
       end
