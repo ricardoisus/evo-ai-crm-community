@@ -71,7 +71,10 @@ module CraQualification
       if session.step == 'profile' && Interaction::PROFILES.key?(answer)
         queue_step(session, step_after_profile(answer))
       elsif session.step == 'military_status' && Interaction::MILITARY_STATUSES.key?(answer)
-        queue_step(session, answer == 'reforma' ? 'reform_diagnosis' : 'closing')
+        queue_step(session, answer == 'reforma' ? 'reform_diagnosis' : 'info_diagnosis')
+      elsif session.step == 'info_diagnosis' && Interaction::DIAGNOSES.key?(answer)
+        # Profiles outside the MQL criteria answer for the team and never qualify.
+        queue_step(session, 'closing')
       elsif session.step.in?(%w[diagnosis reform_diagnosis]) && Interaction::DIAGNOSES.key?(answer)
         if session.step == 'diagnosis' && legacy_military_profile?(session)
           queue_step(session, 'military_status')
@@ -85,7 +88,7 @@ module CraQualification
       return 'military_status' if answer == 'militar'
       return 'diagnosis' if Interaction::DIRECT_DIAGNOSIS_PROFILES.include?(answer)
 
-      'closing'
+      'info_diagnosis'
     end
 
     def self.legacy_military_profile?(session)
