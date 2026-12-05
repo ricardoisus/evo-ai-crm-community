@@ -122,19 +122,22 @@ RSpec.describe CraQualification::Flow do
     end
   end
 
-  %w[ativa outra].each do |profile|
-    it "closes #{profile} without diagnosing or moving" do
+  %w[ativa outra].product(%w[com sem nenhum]).each do |profile, diagnosis|
+    it "asks #{profile} about health and closes #{diagnosis} without qualifying" do
       entry
       sweep
       choose(CraQualificationSession.sole, profile, format: :list)
       sweep
+      expect(CraQualificationSession.sole).to have_attributes(step: 'info_diagnosis', state: 'waiting')
+      choose(CraQualificationSession.sole, diagnosis, format: :native)
+      sweep
       expect(CraQualificationSession.sole).to have_attributes(step: 'closing', state: 'done', qualified: false)
-      expect(provider).not_to have_received(:send_cra_qualification).with(anything, 'diagnosis', anything)
+      expect(provider).to have_received(:send_cra_qualification).with(anything, 'info_diagnosis', anything).once
       expect(WhatsappTrackingDelivery.count).to eq(0)
     end
   end
 
-  it 'asks for military status and closes reserve without diagnosis or qualification' do
+  it 'asks the reserve about health and closes without qualification' do
     entry
     sweep
     session = CraQualificationSession.sole
@@ -149,9 +152,13 @@ RSpec.describe CraQualification::Flow do
     expect(session.step).to eq('military_status')
     choose(session, 'reserva', format: :native)
     sweep
+    expect(session.reload).to have_attributes(step: 'info_diagnosis', state: 'waiting')
+    _, payload = CraQualification::Interaction.request(session.step, session.token)
+    expect(payload.fetch(:title)).to eq(CraQualification::Interaction::DIAGNOSIS)
+    expect(conversation.messages.outgoing.where(content: CraQualification::Interaction::DIAGNOSIS).count).to eq(1)
+    choose(session, 'com', format: :native)
+    sweep
     expect(session.reload).to have_attributes(step: 'closing', state: 'done', qualified: false)
-    expect(provider).not_to have_received(:send_cra_qualification).with(anything, 'diagnosis', anything)
-    expect(provider).not_to have_received(:send_cra_qualification).with(anything, 'reform_diagnosis', anything)
     expect(WhatsappTrackingDelivery.count).to eq(0)
   end
 

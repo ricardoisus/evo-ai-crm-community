@@ -62,7 +62,7 @@ module CraQualification
         ['sendList', { title: '', description: PROFILE, buttonText: 'Ver opções', footerText: '', sections: [{ title: 'Opções', rows: rows }] }]
       when 'military_status'
         button_request(MILITARY_STATUS, MILITARY_STATUSES, token)
-      when 'diagnosis', 'reform_diagnosis'
+      when 'diagnosis', 'reform_diagnosis', 'info_diagnosis'
         button_request(DIAGNOSIS, DIAGNOSES, token)
       when 'closing'
         ['sendText', { text: CLOSING }]
