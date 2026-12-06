@@ -85,7 +85,7 @@ module CraQualification
     end
 
     def store_outgoing(id)
-      endpoint, payload = Interaction.request(@session.step, @session.token)
+      endpoint, payload = Interaction.request(@session.step, @session.token, @channel)
       content = case endpoint
                 when 'sendList' then payload.fetch(:description)
                 when 'sendButtons' then payload.fetch(:title)

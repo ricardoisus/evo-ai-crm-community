@@ -304,6 +304,10 @@ Rails.application.routes.draw do
         end
       end
 
+      get 'cra_qualification/inboxes', to: 'cra_qualification#inboxes'
+      get 'cra_qualification/:inbox_id', to: 'cra_qualification#show'
+      patch 'cra_qualification/:inbox_id', to: 'cra_qualification#update'
+
       get 'whatsapp_tracking/inboxes', to: 'whatsapp_tracking#inboxes'
       scope 'whatsapp_tracking/:inbox_id', controller: :whatsapp_tracking, as: :whatsapp_tracking do
         get :rules
