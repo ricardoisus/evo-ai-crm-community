@@ -90,6 +90,8 @@ module PipelineItemSerializer
       currency: pipeline_item.currency,
       notes: pipeline_item.notes,
       labels: deal_labels(pipeline_item, labels_by_title),
+      follow_up_flagged_at: pipeline_item.follow_up_flagged_at&.iso8601,
+      needs_follow_up: pipeline_item.follow_up_flagged_at.present?,
       owner: pipeline_item.owner && {
         id: pipeline_item.owner.id,
         name: pipeline_item.owner.name,

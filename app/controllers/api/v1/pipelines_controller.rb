@@ -339,6 +339,8 @@ class Api::V1::PipelinesController < Api::V1::BaseController
       :description,
       :pipeline_type,
       :visibility,
+      :follow_up_enabled,
+      :follow_up_hours,
       custom_fields: {}
     )
 

@@ -95,6 +95,8 @@ class PipelineItem < ApplicationRecord
   # they enqueue) only fire after the transaction commits — avoids orphan jobs
   # on rollback.
   after_create_commit :publish_pipeline_item_created
+  # Um único after_commit: duas macros *_commit com o mesmo método se sobrescrevem no Rails.
+  after_commit :apply_stage_default_activities, on: %i[create update], if: -> { previously_new_record? || saved_change_to_pipeline_stage_id? }
   after_create :dispatch_initial_stage_event
   # EVO-1266: Wisper broadcast for journey-trigger consumption is
   # post-commit so rollbacks don't leak orphan Sidekiq jobs (mirrors
@@ -586,6 +588,13 @@ class PipelineItem < ApplicationRecord
     return if valid_currencies.include?(custom_fields['currency'])
 
     errors.add(:custom_fields, 'Currency must be one of: BRL, USD, EUR')
+  end
+
+  # Nunca derruba a criação/movimentação do cartão: a falha só é registrada.
+  def apply_stage_default_activities
+    Pipelines::ApplyStageActivities.call(self)
+  rescue StandardError => e
+    Rails.logger.error "[StageActivities] item=#{id} #{e.class}: #{e.message}"
   end
 
   def create_entry_movement
