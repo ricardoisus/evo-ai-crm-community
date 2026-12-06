@@ -188,6 +188,49 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_06_190000) do
     t.index ["mode"], name: "index_automation_rules_on_mode"
   end
 
+  create_table "automation_sessions", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "conversation_id", null: false
+    t.uuid "automation_id", null: false
+    t.uuid "entry_message_id"
+    t.string "state", null: false
+    t.string "typebot_session_id"
+    t.string "token", null: false
+    t.jsonb "options", default: [], null: false
+    t.jsonb "answers", default: [], null: false
+    t.string "result"
+    t.datetime "typed_at"
+    t.string "provider_id"
+    t.datetime "expires_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["automation_id"], name: "index_automation_sessions_on_automation_id"
+    t.index ["conversation_id"], name: "index_automation_sessions_on_conversation_id"
+    t.index ["conversation_id"], name: "index_automation_sessions_one_open_per_conversation", unique: true, where: "((state)::text = ANY ((ARRAY['pending'::character varying, 'inflight'::character varying, 'waiting'::character varying])::text[]))"
+    t.index ["entry_message_id"], name: "index_automation_sessions_on_entry_message_id"
+    t.index ["state", "expires_at"], name: "index_automation_sessions_on_state_and_expires_at"
+  end
+
+  create_table "automations", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.string "name", null: false
+    t.string "client"
+    t.uuid "inbox_id", null: false
+    t.jsonb "trigger", default: {}, null: false
+    t.integer "priority", default: 100, null: false
+    t.string "typebot_public_id"
+    t.jsonb "actions", default: {}, null: false
+    t.integer "wait_seconds", default: 600, null: false
+    t.integer "expiry_seconds", default: 86400, null: false
+    t.boolean "ai_handoff", default: false, null: false
+    t.jsonb "test_numbers", default: [], null: false
+    t.string "status", default: "draft", null: false
+    t.datetime "activated_at"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["inbox_id", "status", "priority"], name: "index_automations_on_inbox_id_and_status_and_priority"
+    t.index ["inbox_id"], name: "index_automations_on_inbox_id"
+  end
+
   create_table "canned_responses", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
     t.string "short_code"
     t.text "content"
@@ -1964,6 +2007,10 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_06_190000) do
   add_foreign_key "agent_bot_inboxes", "agent_bots", column: "facebook_comment_agent_bot_id", on_delete: :nullify
   add_foreign_key "ai_agent_products", "products", on_delete: :cascade
   add_foreign_key "automation_rule_runs", "automation_rules", on_delete: :cascade
+  add_foreign_key "automation_sessions", "automations", on_delete: :cascade
+  add_foreign_key "automation_sessions", "conversations", on_delete: :cascade
+  add_foreign_key "automation_sessions", "messages", column: "entry_message_id", on_delete: :nullify
+  add_foreign_key "automations", "inboxes", on_delete: :cascade
   add_foreign_key "contact_companies", "contacts"
   add_foreign_key "contact_companies", "contacts", column: "company_id"
   add_foreign_key "cra_qualification_sessions", "conversations", on_delete: :cascade
