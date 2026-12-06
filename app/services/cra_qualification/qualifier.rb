@@ -5,11 +5,12 @@ module CraQualification
   # Returns :done, :handoff (a human takes over) or :pending (the acquisition
   # worker still has to create the card; try again later).
   class Qualifier
-    def self.call(conversation:, entry_message:)
-      new(conversation, entry_message).call
+    def self.call(conversation:, entry_message:, simulate_events: false)
+      new(conversation, entry_message, simulate_events).call
     end
 
-    def initialize(conversation, entry_message)
+    def initialize(conversation, entry_message, simulate_events)
+      @simulate_events = simulate_events
       @conversation = conversation
       @entry_message = entry_message
     end
@@ -79,15 +80,24 @@ module CraQualification
     def qualify(rule, card, signal)
       stage = PipelineStage.where(pipeline_id: rule.pipeline_id).where('lower(name) = ?', 'pré-qualificado').sole
       card.cra_qualification_signal = signal
+      # Test mode: the card moves for real, the Meta events are only logged.
+      card.simulated_qualification = @simulate_events
       if card.pipeline_stage_id == stage.id
         # Already there: the stage entry may have happened without proof of origin.
-        WhatsappTracking::Capture.qualification(card)
+        WhatsappTracking::Capture.qualification(card) unless @simulate_events
       elsif card.pipeline_stage_id == rule.pipeline_stage_id
         return :handoff unless card.move_to_stage(stage)
       else
         return :handoff
       end
+      log_simulation
       :done
+    end
+
+    def log_simulation
+      return unless @simulate_events
+
+      Rails.logger.info("[CraQualification::Qualifier] simulated events for conversation #{@conversation.id}")
     end
   end
 end

@@ -32,7 +32,7 @@
 #
 class PipelineItem < ApplicationRecord
   before_update :preserve_cra_acquisition_fields
-  attr_accessor :lead_automation_context, :cra_qualification_signal
+  attr_accessor :lead_automation_context, :cra_qualification_signal, :simulated_qualification
 
   # Status do negócio (R1 da repaginada 2): aberto, ganho, perdido. Não confundir com o
   # status da CONVERSA (open/pending/resolved/snoozed). `completed_at` guarda a data do fechamento.

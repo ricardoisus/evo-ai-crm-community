@@ -80,7 +80,7 @@ module WhatsappTracking
     end
 
     def self.evaluate_stage(item, change = item.saved_change_to_pipeline_stage_id, occurred_at = item.updated_at)
-      return if item.lead_automation_context
+      return if item.lead_automation_context || item.simulated_qualification
 
       previous, current = change
       inbox_id = item.conversation&.inbox_id || item.custom_fields&.dig('cra_inbox_id') || item.cra_qualification_signal&.dig('inbox_id')
