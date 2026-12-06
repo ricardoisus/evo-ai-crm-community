@@ -81,6 +81,12 @@ RSpec.describe Automations::Actions do
       described_class.run(session, 'qualificado')
     end
 
+    it 'returns human when the card is still pending' do
+      allow(CraQualification::Qualifier).to receive(:call).and_return(:pending)
+
+      expect(described_class.run(session, 'qualificado')).to eq(:human)
+    end
+
     it 'returns human when the Qualifier hands off' do
       allow(CraQualification::Qualifier).to receive(:call).and_return(:handoff)
 

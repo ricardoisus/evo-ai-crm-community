@@ -37,6 +37,7 @@ module Automations
       end
     end
 
+    # Assumes the acquisition stage is the pipeline's first stage.
     # A card the team already moved off the pipeline's first stage keeps its stage.
     def move_to_stage(stage_id)
       stage = PipelineStage.find(stage_id)
@@ -61,7 +62,7 @@ module Automations
     def cra_qualified
       result = CraQualification::Qualifier.call(conversation: @conversation, entry_message: @session.entry_message,
                                                 simulate_events: @automation.status == 'test')
-      result == :handoff ? :human : :done
+      result == :done ? :done : :human
     end
   end
 end
