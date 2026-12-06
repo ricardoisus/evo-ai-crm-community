@@ -1,0 +1,98 @@
+# frozen_string_literal: true
+
+require 'rails_helper'
+require 'webmock'
+
+RSpec.describe Automations::Typebot::Client do
+  # Scoped on purpose: webmock/rspec would enable WebMock globally and break specs that rely on real callbacks.
+  include WebMock::API
+
+  before { WebMock.enable! }
+
+  after do
+    WebMock.reset!
+    WebMock.disable!
+  end
+
+  let(:base) { 'https://typebot.example.com' }
+  let(:client) { described_class.new(base_url: base) }
+  let(:headers) { { 'Content-Type' => 'application/json' } }
+
+  def rich(*paragraphs)
+    { type: 'text', content: { richText: paragraphs.map { |p| { type: 'p', children: p } } } }
+  end
+
+  describe '#start' do
+    let(:body) do
+      {
+        sessionId: 'sess-1',
+        messages: [rich([{ text: 'Olá, ' }, { bold: true, text: 'tudo bem?' }], [{ type: 'inline-var', children: [{ text: 'Ricardo' }] }])],
+        input: { type: 'choice input', items: [{ id: 'a', content: 'Sim' }, { id: 'b', content: 'Não' }] }
+      }
+    end
+
+    it 'posts to startChat and parses the step' do
+      stub = stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat")
+             .with(headers: { 'User-Agent' => 'EvoCRM-Automations' })
+             .to_return(status: 200, body: body.to_json, headers: headers)
+      step = client.start('pub1')
+      assert_requested(stub)
+      expect(step.session_id).to eq('sess-1')
+      expect(step.texts).to eq(["Olá, tudo bem?\nRicardo"])
+      expect(step.commands).to eq([])
+      expect(step.options).to eq([{ 'typebot_id' => 'a', 'title' => 'Sim' }, { 'typebot_id' => 'b', 'title' => 'Não' }])
+      expect(step.raw_input_type).to eq('choice input')
+    end
+
+    it 'raises Unavailable for a non-choice input' do
+      body[:input] = { type: 'text input' }
+      stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_return(status: 200, body: body.to_json, headers: headers)
+      expect { client.start('pub1') }.to raise_error(Automations::Typebot::Unavailable)
+    end
+
+    it 'raises Unavailable on 5xx' do
+      stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_return(status: 502, body: 'x')
+      expect { client.start('pub1') }.to raise_error(Automations::Typebot::Unavailable)
+    end
+
+    it 'raises Unavailable on timeout' do
+      stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_timeout
+      expect { client.start('pub1') }.to raise_error(Automations::Typebot::Unavailable)
+    end
+
+    it 'raises Unavailable on connection failure' do
+      stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_raise(SocketError)
+      expect { client.start('pub1') }.to raise_error(Automations::Typebot::Unavailable)
+    end
+  end
+
+  describe '#continue' do
+    let(:url) { "#{base}/api/v1/sessions/sess-1/continueChat" }
+
+    it 'sends the text message and parses commands, hiding #crm lines' do
+      msgs = { messages: [rich([{ text: 'Obrigado!' }], [{ text: '#crm resultado=qualificado' }])] }
+      stub = stub_request(:post, url)
+             .with(body: { 'message' => { 'type' => 'text', 'text' => 'Sim' } })
+             .to_return(status: 200, body: msgs.to_json, headers: headers)
+      step = client.continue('sess-1', 'Sim')
+      assert_requested(stub)
+      expect(step.session_id).to eq('sess-1')
+      expect(step.texts).to eq(['Obrigado!'])
+      expect(step.commands).to eq([[:result, 'qualificado']])
+      expect(step.options).to be_nil
+    end
+
+    it 'parses all command kinds' do
+      msgs = { messages: [rich([{ text: '#crm resultado=nao_qualificado' }], [{ text: '#crm humano' }], [{ text: '#crm foo' }])] }
+      stub_request(:post, url).to_return(status: 200, body: msgs.to_json, headers: headers)
+      step = client.continue('sess-1', 'x')
+      expect(step.texts).to eq([])
+      expect(step.commands).to eq([[:result, 'nao_qualificado'], [:human], [:unknown]])
+    end
+
+    it 'raises Unavailable on 404' do
+      stub_request(:post, url).to_return(status: 404, body: '{}')
+      expect { client.continue('sess-1', 'Sim') }.to raise_error(Automations::Typebot::Unavailable)
+    end
+  end
+end
