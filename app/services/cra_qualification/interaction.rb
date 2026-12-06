@@ -44,10 +44,22 @@ module CraQualification
       nil
     end
 
-    def request(step, token)
+    TEXT_KEYS = { 'welcome' => WELCOME, 'profile' => PROFILE, 'military_status' => MILITARY_STATUS,
+                  'diagnosis' => DIAGNOSIS, 'closing' => CLOSING }.freeze
+    MAX_TEXT_LENGTH = 1000
+
+    # Texts the team edited on the settings screen (inbox provider_config), falling back to the defaults.
+    def texts(channel = nil)
+      custom = channel&.provider_config.to_h['cra_qualification_texts']
+      custom = {} unless custom.is_a?(Hash)
+      TEXT_KEYS.to_h { |key, default| [key, custom[key].is_a?(String) && custom[key].strip.present? ? custom[key] : default] }
+    end
+
+    def request(step, token, channel = nil)
+      t = texts(channel)
       case step
       when 'welcome'
-        ['sendText', { text: WELCOME }]
+        ['sendText', { text: t['welcome'] }]
       when 'profile'
         rows = PROFILES.map do |id, title|
           # Legacy lists limit row titles to 24 characters.
@@ -59,13 +71,13 @@ module CraQualification
                                end
           { title: short, rowId: "craq-#{token}-#{id}" }.merge(description.present? ? { description: description } : {})
         end
-        ['sendList', { title: '', description: PROFILE, buttonText: 'Ver opções', footerText: '', sections: [{ title: 'Opções', rows: rows }] }]
+        ['sendList', { title: '', description: t['profile'], buttonText: 'Ver opções', footerText: '', sections: [{ title: 'Opções', rows: rows }] }]
       when 'military_status'
-        button_request(MILITARY_STATUS, MILITARY_STATUSES, token)
+        button_request(t['military_status'], MILITARY_STATUSES, token)
       when 'diagnosis', 'reform_diagnosis', 'info_diagnosis'
-        button_request(DIAGNOSIS, DIAGNOSES, token)
+        button_request(t['diagnosis'], DIAGNOSES, token)
       when 'closing'
-        ['sendText', { text: CLOSING }]
+        ['sendText', { text: t['closing'] }]
       end
     end
 
