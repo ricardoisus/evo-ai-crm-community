@@ -23,14 +23,18 @@ class Whatsapp::Providers::EvolutionService < Whatsapp::Providers::BaseService
   # trigger a text fallback or a second send.
   def send_cra_qualification(number, step, token)
     endpoint, payload = CraQualification::Interaction.request(step, token, whatsapp_channel)
-    response = HTTParty.post(
-      "#{api_base_path}/message/#{endpoint}/#{instance_path}",
-      headers: api_headers, body: payload.merge(number: number).to_json, timeout: 8
-    )
-    response.parsed_response.dig('key', 'id').presence if response.success? && response.parsed_response.is_a?(Hash)
+    post_choice(number, endpoint, payload, log_tag: 'CRA_QUALIFICATION')
   rescue StandardError => e
     Rails.logger.warn("[CRA_QUALIFICATION] send acknowledgement unavailable (#{e.class})")
     nil
+  end
+
+  # Generic interactive choice (up to 3 options as buttons, 4..10 as a list). Returns the provider
+  # message id, or nil when the acknowledgement is missing/lost (the caller treats that as uncertain).
+  # Invalid option counts raise before any request is made.
+  def send_choice(number, question, options)
+    endpoint, payload = CraQualification::Interaction.choice_request(question, options)
+    post_choice(number, endpoint, payload)
   end
 
   # Propagates an agent's message deletion to WhatsApp (delete-for-everyone).
@@ -399,6 +403,17 @@ class Whatsapp::Providers::EvolutionService < Whatsapp::Providers::BaseService
     return source_id if source_id.include?('@')
 
     "#{source_id.delete('+')}@s.whatsapp.net"
+  end
+
+  def post_choice(number, endpoint, payload, log_tag: 'EVOLUTION_CHOICE')
+    response = HTTParty.post(
+      "#{api_base_path}/message/#{endpoint}/#{instance_path}",
+      headers: api_headers, body: payload.merge(number: number).to_json, timeout: 8
+    )
+    response.parsed_response.dig('key', 'id').presence if response.success? && response.parsed_response.is_a?(Hash)
+  rescue StandardError => e
+    Rails.logger.warn("[#{log_tag}] send acknowledgement unavailable (#{e.class})")
+    nil
   end
 
   def send_interactive_message(phone_number, message)
