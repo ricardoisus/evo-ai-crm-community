@@ -14,10 +14,15 @@ module Automations
     class << self
       def observe(message, selection:)
         conversation = message.conversation
+        # Cheap early-out: an existing CRA session is never removed, so a true here
+        # is stable. A false could become true by the time we acquire the lock, so
+        # we re-check inside the transaction.
         return if CraQualificationSession.exists?(conversation: conversation)
 
         AutomationSession.transaction(requires_new: true) do
           conversation.lock!
+          next if CraQualificationSession.exists?(conversation: conversation)
+
           session = AutomationSession.open_sessions.find_by(conversation: conversation)
           if session
             advance(session, message, selection)
@@ -36,6 +41,7 @@ module Automations
       def advance(session, message, selection) # rubocop:disable Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
         check_expiry!(session) and return
         check_human!(session, message) and return
+        check_conversation_takeover!(session) and return
 
         if selection && valid_tap?(session, selection)
           apply_tap(session, selection)
@@ -53,6 +59,14 @@ module Automations
 
       def check_human!(session, message)
         return false unless human_takeover?(session, message)
+
+        session.update!(state: 'human')
+        true
+      end
+
+      def check_conversation_takeover!(session)
+        conversation = session.conversation
+        return false if conversation.open? && conversation.assignee_id.nil?
 
         session.update!(state: 'human')
         true

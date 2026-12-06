@@ -12,6 +12,11 @@ module Automations
 
       return :automation if AutomationSession.open_sessions.exists?(conversation: conversation)
 
+      # A session that ended in 'human' state means a person took over (or the
+      # automation failed and handed off). The conversation belongs to a human
+      # until explicitly re-assigned.
+      return :human if AutomationSession.exists?(conversation: conversation, state: 'human')
+
       if defined?(VetorialAgent::State)
         state = VetorialAgent::State.find_by(conversation: conversation)
         return :ai_agent if state && !state.paused

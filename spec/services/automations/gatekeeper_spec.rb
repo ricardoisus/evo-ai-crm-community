@@ -127,6 +127,15 @@ RSpec.describe Automations::Gatekeeper do
       VetorialAgent::State.create!(conversation: conversation, version: 1, paused: true)
       expect(described_class.for(conversation)).to eq(:none)
     end
+
+    it 'returns :human when session ended in human state' do
+      automation = build_automation
+      AutomationSession.create!(
+        conversation: conversation, automation: automation, state: 'human',
+        token: SecureRandom.hex(12), expires_at: 1.day.from_now
+      )
+      expect(described_class.for(conversation)).to eq(:human)
+    end
   end
 
   # --- Gatekeeper specs -------------------------------------------------------
@@ -336,6 +345,50 @@ RSpec.describe Automations::Gatekeeper do
       msg = incoming_message
       observe(msg)
       expect(AutomationSession.count).to eq(0)
+    end
+
+    it 'assignee_set_without_message_ends_the_session' do
+      build_automation(trigger: { 'kind' => 'first_message' })
+      msg = incoming_message
+      observe(msg)
+
+      session = AutomationSession.sole
+      user = User.create!(email: 'assignee-mid@example.com', name: 'Mid Assignee')
+      conversation.update!(assignee: user)
+
+      # Next incoming message should end the session even though no outgoing human message was sent
+      next_msg = incoming_message(content: 'Follow up')
+      observe(next_msg)
+      session.reload
+      expect(session.state).to eq('human')
+    end
+
+    it 'cra_session_guard_is_evaluated_after_lock' do
+      build_automation(trigger: { 'kind' => 'first_message' })
+
+      # Simulate: CRA session does not exist at the cheap early-out but is created
+      # before the lock is acquired. We verify the guard runs inside the transaction
+      # by stubbing CraQualificationSession.exists? to return false first (early out),
+      # then true (inside the transaction after lock).
+      call_count = 0
+      allow(CraQualificationSession).to receive(:exists?).and_wrap_original do |method, *args, **kwargs|
+        call_count += 1
+        call_count == 1 ? false : method.call(*args, **kwargs)
+      end
+
+      # Create the CRA session so the second exists? call returns true
+      CraQualificationSession.create!(
+        conversation: conversation, state: 'pending', step: 'welcome',
+        token: SecureRandom.hex(12), expires_at: 1.day.from_now
+      )
+
+      msg = incoming_message
+      observe(msg)
+
+      # The gatekeeper should NOT have created an automation session because the
+      # check inside the transaction (after lock) sees the CRA session.
+      expect(AutomationSession.count).to eq(0)
+      expect(call_count).to be >= 2
     end
 
     it 'automation message does not end the session' do
