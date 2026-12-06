@@ -118,6 +118,8 @@ Rails.application.routes.draw do
 
       resource :dashboard, only: [], controller: 'dashboard' do
         get :customer
+        get :stage_flow
+        get :stage_flow_items
       end
 
       resources :inboxes, only: [:index, :show, :create, :update, :destroy], controller: 'inboxes' do

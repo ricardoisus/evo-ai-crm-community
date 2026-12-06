@@ -17,8 +17,8 @@ RSpec.describe Dashboard::FunnelMetrics do
 
     expect(result[:today][:count]).to eq(1)
     expect(result[:yesterday][:count]).to eq(1)
-    expect(result[:daily].first[:date]).to eq(Time.zone.today.iso8601)
-    expect(result[:daily].first[:total]).to eq(1)
+    expect(result[:daily].last[:date]).to eq(Time.zone.today.iso8601)
+    expect(result[:daily].last[:total]).to eq(1)
     expect(today).to be_persisted
   end
 

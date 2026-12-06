@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_06_120000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_06_190000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1558,6 +1558,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_06_120000) do
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
     t.index ["pipeline_item_id"], name: "index_stage_movements_on_pipeline_item_id"
+    t.index ["to_stage_id", "created_at"], name: "index_stage_movements_on_to_stage_id_and_created_at"
   end
 
   create_table "taggings", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
