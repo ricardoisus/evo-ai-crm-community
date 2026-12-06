@@ -17,6 +17,7 @@ RSpec.describe Automation, type: :model do
 
   before do
     allow_any_instance_of(Channel::Whatsapp).to receive(:validate_provider_config)
+    allow_any_instance_of(Channel::Instagram).to receive(:subscribe).and_return(true)
   end
 
   def build_automation(attrs = {})

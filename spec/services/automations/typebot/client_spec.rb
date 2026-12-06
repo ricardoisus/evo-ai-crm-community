@@ -5,13 +5,18 @@ require 'webmock'
 
 RSpec.describe Automations::Typebot::Client do
   # Scoped on purpose: webmock/rspec would enable WebMock globally and break specs that rely on real callbacks.
+  # Other spec files may already have enabled it, so restore whatever state we found.
   include WebMock::API
 
-  before { WebMock.enable! }
-
-  after do
-    WebMock.reset!
-    WebMock.disable!
+  around do |example|
+    was_enabled = !Net::HTTP.equal?(WebMock::HttpLibAdapters::NetHttpAdapter::OriginalNetHTTP)
+    WebMock.enable!
+    begin
+      example.run
+    ensure
+      WebMock.reset!
+      WebMock.disable! unless was_enabled
+    end
   end
 
   let(:base) { 'https://typebot.example.com' }
