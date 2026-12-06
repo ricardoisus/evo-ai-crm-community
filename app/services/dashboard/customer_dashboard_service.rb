@@ -62,10 +62,12 @@ module Dashboard
     def build_follow_ups
       tasks = scoped_pipeline_tasks.where(task_type: PipelineTask.task_types[:follow_up])
 
+      # enviados = concluídos no período; pendentes/atrasados = situação de agora (independem do período).
       {
-        sent: tasks.completed.count,
-        pending: tasks.pending.count,
-        overdue: tasks.overdue.count
+        sent: tasks.completed.where(completed_at: @filters.time_range).count,
+        pending: tasks.pending.where('due_date IS NULL OR due_date >= ?', Time.current).count,
+        overdue: tasks.where(status: [PipelineTask.statuses[:overdue], PipelineTask.statuses[:pending]])
+                      .where('due_date < ?', Time.current).count
       }
     end
 
@@ -128,13 +130,13 @@ module Dashboard
           id: stage&.id,
           name: stage&.name || 'Sem estágio',
           count: stage_items.count,
-          value: stage_items.sum(&:services_total_value).round(2)
+          value: stage_items.sum { |item| item_value(item) }.round(2)
         }
       end
 
       {
         total: pipeline_items.count,
-        total_value: pipeline_items.sum(&:services_total_value).round(2),
+        total_value: pipeline_items.sum { |item| item_value(item) }.round(2),
         stages: stages.sort_by { |item| -item[:count] }
       }
     end
@@ -200,9 +202,9 @@ module Dashboard
     end
 
     def build_trends
-      conversation_trend = scoped_conversations.group_by_day(:created_at, range: @filters.time_range, time_zone: 'UTC').count
+      conversation_trend = scoped_conversations.group_by_day(:created_at, range: @filters.time_range, time_zone: Dashboard::Zone::NAME).count
       first_response_trend = scoped_reporting_events.where(name: 'first_response')
-                                                   .group_by_day(:created_at, range: @filters.time_range, time_zone: 'UTC')
+                                                   .group_by_day(:created_at, range: @filters.time_range, time_zone: Dashboard::Zone::NAME)
                                                    .average(:value)
       heatmap = build_operation_heatmap
       peak_period_day = conversation_trend.max_by { |_date, count| count.to_i }
@@ -221,8 +223,8 @@ module Dashboard
     def build_operation_heatmap
       grouped = scoped_conversations
                 .group(
-                  Arel.sql("DATE(conversations.created_at AT TIME ZONE 'UTC')"),
-                  Arel.sql("EXTRACT(HOUR FROM conversations.created_at AT TIME ZONE 'UTC')::int")
+                  Arel.sql("DATE(#{Dashboard::Zone.local_sql('conversations.created_at')})"),
+                  Arel.sql("EXTRACT(HOUR FROM #{Dashboard::Zone.local_sql('conversations.created_at')})::int")
                 )
                 .count
 
@@ -296,7 +298,7 @@ module Dashboard
       hour_summary = 24.times.map { |hour| { hour: hour, conversations: hour_totals[hour] } }
 
       {
-        timezone: 'UTC',
+        timezone: Dashboard::Zone::NAME,
         days: days,
         hours: (0..23).to_a,
         cells: cells,
@@ -311,7 +313,8 @@ module Dashboard
       metric_hash.map do |date, value|
         {
           name: date.strftime('%d/%m'),
-          value: value.to_f.round(2)
+          date: date.strftime('%Y-%m-%d'),
+          value: value.nil? ? nil : value.to_f.round(2)
         }
       end
     end
@@ -323,11 +326,16 @@ module Dashboard
         batch.each do |item|
           next unless item.conversation&.inbox_id
 
-          values[item.conversation.inbox_id] += item.services_total_value
+          values[item.conversation.inbox_id] += item_value(item)
         end
       end
 
       values
+    end
+
+    # Valor do negócio: o campo `value` (valor do negócio); cai nos serviços do cartão quando vazio.
+    def item_value(item)
+      item.value.to_f.positive? ? item.value.to_f : item.services_total_value.to_f
     end
 
     def average_event_value(events_scope, event_name)

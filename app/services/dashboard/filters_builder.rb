@@ -28,6 +28,18 @@ module Dashboard
       end
     end
 
+    # Período imediatamente anterior, com o mesmo número de dias (comparação "vs. período anterior").
+    def previous_time_range
+      @previous_time_range ||= begin
+        days = (time_range.end.to_date - time_range.begin.to_date).to_i + 1
+        (time_range.begin - days.days)..(time_range.begin - 0.000001.seconds)
+      end
+    end
+
+    def local_dates(range = time_range)
+      (range.begin.to_date..range.end.to_date).to_a
+    end
+
     def applied_filters
       {
         pipeline_id: pipeline_id,
@@ -41,6 +53,8 @@ module Dashboard
 
     def conversation_scope(base_scope = nil, apply_time_range: true)
       scope = (base_scope || Conversation.all)
+      # Conversas importadas (histórico do WhatsApp) levam a data da importação: não são conversas novas.
+      scope = scope.where(source: Conversation.sources[:live])
       scope = scope.where(created_at: time_range) if apply_time_range
       scope = scope.where(team_id: team_id) if team_id.present?
       scope = scope.where(inbox_id: inbox_id) if inbox_id.present?
@@ -59,40 +73,42 @@ module Dashboard
         scope = scope.joins(conversation: :pipeline_items).where(pipeline_items: { pipeline_id: pipeline_id })
       end
 
-      scope.distinct
+      # Nunca usar DISTINCT aqui: AVG(DISTINCT value) média só os valores diferentes e distorce o tempo médio.
+      deduped_ids = scope.unscope(:select, :order).reselect(:id).distinct
+      (base_scope || ReportingEvent.all).where(id: deduped_ids)
+    end
+
+    # Negócios sem filtro de período (base do funil: hoje/ontem, período, etapas, responsáveis).
+    # Equipe e canal vêm da conversa do negócio; usuário é o responsável do negócio.
+    def funnel_items_scope(base_scope = nil, scope_pipeline: true)
+      scope = (base_scope || PipelineItem.all)
+      scope = scope.where(pipeline_id: pipeline_id) if scope_pipeline && pipeline_id.present?
+      scope = scope.where(owner_id: user_id) if user_id.present?
+
+      if team_id.present? || inbox_id.present?
+        conversations = Conversation.all
+        conversations = conversations.where(team_id: team_id) if team_id.present?
+        conversations = conversations.where(inbox_id: inbox_id) if inbox_id.present?
+        scope = scope.where(conversation_id: conversations.select(:id))
+      end
+
+      scope
     end
 
     def pipeline_items_scope(base_scope = nil)
-      scope = (base_scope || PipelineItem.all).where(created_at: time_range)
-      scope = scope.where(pipeline_id: pipeline_id) if pipeline_id.present?
-
-      if team_id.present? || inbox_id.present? || user_id.present?
-        scope = scope.joins(:conversation)
-        scope = scope.where(conversations: { team_id: team_id }) if team_id.present?
-        scope = scope.where(conversations: { inbox_id: inbox_id }) if inbox_id.present?
-        scope = scope.where(conversations: { assignee_id: user_id }) if user_id.present?
-      end
-
-      scope
+      funnel_items_scope(base_scope).where(created_at: time_range)
     end
 
+    # Atividades dos negócios filtrados; o recorte de datas fica a cargo de quem chama
+    # (pendentes/atrasadas são o estado de agora, enviadas dependem de completed_at).
     def pipeline_tasks_scope(base_scope = nil)
-      scope = (base_scope || PipelineTask.all).where(created_at: time_range)
-      scope = scope.joins(:pipeline_item)
-      scope = scope.where(pipeline_items: { pipeline_id: pipeline_id }) if pipeline_id.present?
-
-      if team_id.present? || inbox_id.present? || user_id.present?
-        scope = scope.joins(pipeline_item: :conversation)
-        scope = scope.where(conversations: { team_id: team_id }) if team_id.present?
-        scope = scope.where(conversations: { inbox_id: inbox_id }) if inbox_id.present?
-        scope = scope.where(conversations: { assignee_id: user_id }) if user_id.present?
-      end
-
-      scope
+      (base_scope || PipelineTask.all).where(pipeline_item_id: funnel_items_scope.select(:id))
     end
 
     def messages_scope(base_scope = nil)
       scope = (base_scope || Message.all).where(created_at: time_range)
+      # Mensagens de conversas importadas (espelho do histórico do WhatsApp) não são atendimento do CRM.
+      scope = scope.where(conversation_id: Conversation.where(source: Conversation.sources[:live]).select(:id))
       scope = scope.where(inbox_id: inbox_id) if inbox_id.present?
       joins_applied = false
 

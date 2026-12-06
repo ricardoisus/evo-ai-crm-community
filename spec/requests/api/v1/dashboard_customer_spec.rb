@@ -21,6 +21,11 @@ RSpec.describe 'GET /api/v1/dashboard/customer', type: :routing do
     )
   end
 
+  it 'routes the stage flow matrix and its cell drill-down' do
+    expect(get: '/api/v1/dashboard/stage_flow').to route_to(controller: 'api/v1/dashboard', action: 'stage_flow', format: 'json')
+    expect(get: '/api/v1/dashboard/stage_flow_items').to route_to(controller: 'api/v1/dashboard', action: 'stage_flow_items', format: 'json')
+  end
+
   it 'documents expected authenticated contract for envelope and filters' do
     skip 'Requires authenticated account request helper and fixture data in this repository setup'
   end
