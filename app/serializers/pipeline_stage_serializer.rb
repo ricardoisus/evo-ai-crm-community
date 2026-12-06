@@ -27,6 +27,7 @@ module PipelineStageSerializer
       stage_type: pipeline_stage.stage_type,
       automation_rules: pipeline_stage.automation_rules || {},
       custom_fields: pipeline_stage.custom_fields || {},
+      default_activities: pipeline_stage.normalized_default_activities,
       created_at: pipeline_stage.created_at&.iso8601,
       updated_at: pipeline_stage.updated_at&.iso8601
     }

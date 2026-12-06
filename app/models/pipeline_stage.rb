@@ -38,10 +38,34 @@ class PipelineStage < ApplicationRecord
 
   scope :ordered, -> { order(:position) }
 
+  validate :validate_default_activities
   before_validation :set_default_automation_rules
   before_validation :set_default_custom_fields
   after_update :cleanup_removed_attributes_from_items
   before_destroy :reassign_conversations_to_first_stage
+
+  ACTIVITY_TASK_TYPES = PipelineTask.task_types.keys.freeze
+  ACTIVITY_PRIORITIES = PipelineTask.priorities.keys.freeze
+  MAX_DEFAULT_ACTIVITIES = 20
+
+  # Atividades padrão normalizadas (hash com chaves string); entradas inválidas são descartadas.
+  def normalized_default_activities
+    Array(default_activities).filter_map do |raw|
+      next unless raw.respond_to?(:to_h)
+
+      h = raw.to_h.stringify_keys
+      title = h['title'].to_s.strip
+      next if title.blank?
+
+      {
+        'title' => title.first(255),
+        'description' => h['description'].presence&.to_s,
+        'task_type' => ACTIVITY_TASK_TYPES.include?(h['task_type'].to_s) ? h['task_type'].to_s : 'other',
+        'priority' => ACTIVITY_PRIORITIES.include?(h['priority'].to_s) ? h['priority'].to_s : 'medium',
+        'due_in_hours' => [[h['due_in_hours'].to_i, 0].max, 24 * 365].min
+      }
+    end.first(MAX_DEFAULT_ACTIVITIES)
+  end
 
   def item_count
     pipeline_items.deal_open.count
@@ -67,6 +91,11 @@ class PipelineStage < ApplicationRecord
   end
 
   private
+
+  def validate_default_activities
+    errors.add(:default_activities, 'must be a list') unless default_activities.is_a?(Array)
+    errors.add(:default_activities, 'is too long') if default_activities.is_a?(Array) && default_activities.size > MAX_DEFAULT_ACTIVITIES
+  end
 
   def set_default_automation_rules
     self.automation_rules = {} if automation_rules.blank?

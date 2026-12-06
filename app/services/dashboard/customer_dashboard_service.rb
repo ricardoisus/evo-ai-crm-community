@@ -12,6 +12,7 @@ module Dashboard
       {
         period: build_period,
         filters: @filters.applied_filters.except(:since, :until),
+        funnel: Dashboard::FunnelMetrics.new(filters: @filters).call,
         stats: build_stats,
         csat: build_csat,
         ai_vs_human: build_ai_vs_human,

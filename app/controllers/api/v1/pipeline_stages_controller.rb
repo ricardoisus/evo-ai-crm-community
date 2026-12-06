@@ -165,6 +165,13 @@ class Api::V1::PipelineStagesController < Api::V1::BaseController
       custom_fields: {}
     )
 
+    if params[:pipeline_stage].key?(:default_activities)
+      raw_acts = params[:pipeline_stage][:default_activities]
+      permitted[:default_activities] = Array(raw_acts).filter_map do |a|
+        a.respond_to?(:permit) ? a.permit(:title, :description, :task_type, :priority, :due_in_hours).to_h : nil
+      end
+    end
+
     raw_ar = params.dig(:pipeline_stage, :automation_rules)
     permitted[:automation_rules] = normalize_automation_rules(raw_ar) if raw_ar.present?
 

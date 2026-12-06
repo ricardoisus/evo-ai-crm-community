@@ -35,6 +35,8 @@ module PipelineSerializer
       card_configuration: pipeline.card_configuration,
       card_configuration_revision: pipeline.card_configuration_revision,
       custom_fields: pipeline.custom_fields || {},
+      follow_up_enabled: pipeline.follow_up_enabled,
+      follow_up_hours: pipeline.follow_up_hours,
       whatsapp_inboxes: whatsapp_inboxes_summary(pipeline),
       item_count: pipeline.item_count,
       deal_count: pipeline.item_count,

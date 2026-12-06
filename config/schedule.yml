@@ -113,3 +113,10 @@ cra_qualification_sweep_job:
   cron: '* * * * *'
   class: 'CraQualification::SweepJob'
   queue: scheduled_jobs
+
+# executed every 15 minutes to flag open deals without interaction for longer than the pipeline's follow-up window
+pipelines_follow_up_flag_job:
+  cron: '*/15 * * * *'
+  class: 'Pipelines::FollowUpFlagJob'
+  queue: scheduled_jobs
+  description: 'Flag open pipeline items that need a follow-up (no interaction for N hours)'
