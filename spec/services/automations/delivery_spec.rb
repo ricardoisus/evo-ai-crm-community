@@ -251,6 +251,116 @@ RSpec.describe Automations::Delivery do
     expect(session.state).to eq('human')
   end
 
+  # -------------------------------------------------------------------------
+  # Finding-1: claim must be committed before HTTP calls
+  # -------------------------------------------------------------------------
+
+  it 'crash_after_typebot_call_does_not_re_continue_on_next_sweep' do
+    session = build_session(typebot_session_id: 'tb-sess-1')
+    session.update!(
+      answers: [{ 'answer' => 'Militar', 'typebot_id' => 'opt-1', 'sent' => false }],
+      state: 'pending'
+    )
+
+    # First call: Typebot continue succeeds, but the channel send raises.
+    continue_step = step(texts: ['Next:'], options: [{ 'typebot_id' => 'o1', 'title' => 'A' }])
+    allow(typebot_client).to receive(:continue).with('tb-sess-1', 'Militar').and_return(continue_step)
+    allow(channel_adapter).to receive(:send_choice).and_raise(RuntimeError, 'network down')
+
+    described_class.new(session).call
+
+    session.reload
+    # The answer must be marked 'sent' so the next sweep does NOT re-continue
+    # the Typebot (which would advance it a second time for the same answer).
+    expect(session.answers.last['sent']).to be(true)
+    # The session should be inflight (the claim was committed before the send).
+    expect(session.state).to eq('inflight')
+
+    # Second call: must NOT call typebot_client.continue again.
+    # The continue was called once during the first call; a second continue
+    # would mean the same answer is being sent twice. We use a counter.
+    continue_count = 0
+    allow(typebot_client).to receive(:continue) { continue_count += 1; continue_step }
+    described_class.new(session.reload).call
+    expect(continue_count).to eq(0)
+  end
+
+  it 'typebot_session_id_survives_a_send_crash_proving_the_claim_committed' do
+    session = build_session
+    expect(session.typebot_session_id).to be_nil
+
+    typebot_step = step(session_id: 'tb-new-99', texts: ['Escolha:'], options: [{ 'typebot_id' => 'o1', 'title' => 'A' }])
+    allow(typebot_client).to receive(:start).with('typebot-pub-1').and_return(typebot_step)
+    allow(channel_adapter).to receive(:send_choice).and_raise(RuntimeError, 'boom')
+
+    described_class.new(session).call
+
+    session.reload
+    # The typebot_session_id must survive the crash because it was committed
+    # in the claim transaction before the send. Without the split, the
+    # single wrapping transaction rolls back and typebot_session_id is lost,
+    # so the next sweep calls start() again (double advance + resent balloons).
+    expect(session.typebot_session_id).to eq('tb-new-99')
+    expect(session.state).to eq('inflight')
+  end
+
+  # -------------------------------------------------------------------------
+  # Finding-3: echo after ambiguous send_choice must not end the session
+  # -------------------------------------------------------------------------
+
+  it 'echo_after_ambiguous_send_choice_does_not_end_the_session' do
+    session = build_session
+
+    typebot_step = step(texts: ['Escolha:'], options: [{ 'typebot_id' => 'o1', 'title' => 'A' }])
+    allow(typebot_client).to receive(:start).with('typebot-pub-1').and_return(typebot_step)
+
+    # Use the real WhatsApp adapter (not the double) so the Message record is
+    # actually created with content_attributes['automation'] = true.
+    allow(Automations::Channels::Whatsapp).to receive(:new).and_call_original
+    # Provider returns nil on send_choice — ambiguous delivery
+    allow(provider).to receive(:send_choice).and_return(nil)
+    allow(provider).to receive(:send_message).and_return(nil)
+
+    described_class.new(session).call
+    session.reload
+    expect(session.state).to eq('inflight')
+
+    # The outgoing Message record must exist with content_attributes['automation']
+    # so when the Evolution echo arrives, the Gatekeeper treats it as automation
+    # (not human) and does not end the session.
+    outgoing = conversation.messages.where(message_type: :outgoing).last
+    expect(outgoing).to be_present
+    expect(outgoing.content_attributes['automation']).to be(true)
+
+    # Simulate the echo arriving: Gatekeeper must NOT treat it as human
+    expect(Automations::Gatekeeper.send(:automation_message?, outgoing)).to be(true)
+  end
+
+  # -------------------------------------------------------------------------
+  # Finding-4: Instagram NotImplementedError leaves session inflight
+  # -------------------------------------------------------------------------
+
+  it 'instagram_not_implemented_leaves_session_inflight_not_pending' do
+    session = build_session
+
+    typebot_step = step(texts: ['Texto antes', 'Escolha:'], options: [{ 'typebot_id' => 'o1', 'title' => 'A' }])
+    allow(typebot_client).to receive(:start).with('typebot-pub-1').and_return(typebot_step)
+
+    # Simulate Instagram adapter: send_text works, send_choice raises
+    ig_adapter = instance_double(Automations::Channels::Instagram)
+    allow(Automations::Channels::Whatsapp).to receive(:new).and_return(ig_adapter)
+    allow(ig_adapter).to receive(:send_text).with('Texto antes').and_return('ig-txt-1')
+    allow(ig_adapter).to receive(:send_choice).and_raise(NotImplementedError, 'Task 8')
+
+    described_class.new(session).call
+
+    session.reload
+    # Must be inflight (from the send_choice claim), not pending (which would
+    # cause SweepJob to re-send text balloons). The 2-minute inflight rule
+    # will hand it off.
+    expect(session.state).to eq('inflight')
+  end
+
   it 'actions returning human sets session to human with result stored' do
     session = build_session(typebot_session_id: 'tb-sess-1')
     session.update!(

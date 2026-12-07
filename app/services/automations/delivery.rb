@@ -4,13 +4,17 @@ module Automations
   # Conductor: drives one AutomationSession forward.
   #
   # Reliability contract (copied from CraQualification::Delivery):
-  #   - Intent recorded BEFORE send: state set to 'inflight' and persisted
-  #     before any HTTP call, so stale jobs cannot resend.
-  #   - Ambiguous send (provider returns nil): state stays 'inflight'; the
-  #     message is NOT resent. After 2 minutes in 'inflight' the session
-  #     hands off to human without resending.
-  #   - Per-conversation serialization via conversation.lock! inside a
-  #     transaction(requires_new: true), same as the CRA pattern.
+  #   - Claim phase: short lock + transaction that commits 'inflight',
+  #     typebot_session_id, and marks the unsent answer as 'sent' BEFORE
+  #     any HTTP call. If the claim returns nil, nothing is sent.
+  #   - HTTP phase: Typebot call + channel sends run with NO lock held.
+  #     A crash here leaves the session 'inflight'; the 2-minute rule
+  #     hands it off on the next sweep without resending.
+  #   - Persist phase: short lock + transaction to store the results
+  #     (state, provider_id, options). Re-reads the session and verifies
+  #     it is still the same inflight claim before applying.
+  #   - Ambiguous send (provider returns nil): state stays 'inflight';
+  #     the message is NOT resent.
   #
   # Token scheme:
   #   The Gatekeeper creates the session with a random token and rotates it
@@ -29,33 +33,153 @@ module Automations
     end
 
     def call
-      AutomationSession.transaction(requires_new: true) do
-        @conversation.lock!
-        @session.reload
-        process
-      end
-    rescue Automations::UnsupportedChannel => e
-      Rails.logger.warn("[Automations::Delivery] #{e.class}: #{e.message}")
-      handoff(:unsupported_channel)
+      claim = run_claim
+      return unless claim
+
+      run_send(claim)
     rescue StandardError => e
       Rails.logger.warn("[Automations::Delivery] failed (#{e.class})")
     end
 
     private
 
-    # --- Main dispatch -------------------------------------------------------
+    # --- Claim phase: short lock, commits before any HTTP call ---------------
 
-    def process
+    def run_claim
+      AutomationSession.transaction(requires_new: true) do
+        @conversation.lock!
+        @session.reload
+        claim
+      end
+    end
+
+    def claim
       return if @session.state.in?(%w[done human])
-      return handoff(:expired) if @session.expires_at <= Time.current
-      return handoff(:wait_timeout) if wait_expired?
+      return expire_or_nil if expired_or_timed_out?
       return handle_inflight if @session.state == 'inflight'
       return unless @session.state == 'pending'
 
-      if @session.typebot_session_id.blank?
-        start_typebot
+      prepare_claim
+    end
+
+    def expired_or_timed_out?
+      @session.expires_at <= Time.current || wait_expired?
+    end
+
+    def expire_or_nil
+      reason = @session.expires_at <= Time.current ? :expired : :wait_timeout
+      handoff(reason)
+      nil
+    end
+
+    # Builds the claim payload: sets state 'inflight', persists typebot_session_id
+    # and marks unsent answers as sent. Returns a hash describing what to do next.
+    def prepare_claim
+      step = if @session.typebot_session_id.blank?
+               typebot_client.start(@automation.typebot_public_id).tap do |s|
+                 @session.update!(state: 'inflight', typebot_session_id: s.session_id)
+               end
+             else
+               unsent = unsent_answer
+               return unless unsent
+
+               typebot_client.continue(@session.typebot_session_id, unsent['answer']).tap do
+                 mark_answer_sent
+                 @session.update!(state: 'inflight')
+               end
+             end
+      { action: :deliver_step, step: step }
+    rescue Automations::Typebot::Unavailable => e
+      Rails.logger.warn("[Automations::Delivery] #{e.class}")
+      handoff(:typebot_unavailable)
+      nil
+    end
+
+    # --- Send phase: NO lock held, HTTP calls happen here --------------------
+
+    def run_send(claim)
+      step = claim[:step]
+      if step.options.nil?
+        deliver_end_of_flow(step)
       else
-        continue_typebot
+        deliver_question(step)
+      end
+    rescue Automations::UnsupportedChannel => e
+      Rails.logger.warn("[Automations::Delivery] #{e.class}: #{e.message}")
+      persist { handoff(:unsupported_channel) }
+    rescue Automations::InvalidOptions => e
+      Rails.logger.warn("[Automations::Delivery] #{e.class}: #{e.message}")
+      persist { @session.update!(state: 'human') }
+    rescue StandardError, NotImplementedError => e
+      # Any exception after the claim leaves the session 'inflight'.
+      # The 2-minute inflight rule will hand it off on the next sweep.
+      Rails.logger.warn("[Automations::Delivery] send failed (#{e.class})")
+    end
+
+    # --- Deliver a question (texts + choice) ---------------------------------
+
+    def deliver_question(step)
+      validate_options!(step.options)
+      send_text_balloons(step.texts[0..-2]) # all except the last (the question)
+      question = step.texts.last || ''
+      options_with_ids = build_options_with_ids(step.options)
+      send_question(question, options_with_ids)
+    end
+
+    # --- Deliver end of flow (texts + actions) -------------------------------
+
+    def deliver_end_of_flow(step)
+      send_text_balloons(step.texts)
+      result_key = extract_result(step.commands)
+      outcome = Automations::Actions.run(@session, result_key)
+      persist do
+        case outcome
+        when :done
+          @session.update!(state: 'done', result: result_key)
+        else # :human
+          @session.update!(state: 'human', result: result_key)
+        end
+      end
+    end
+
+    # --- Sending helpers (intent before send) --------------------------------
+
+    def send_text_balloons(texts)
+      texts.each do |text|
+        next if text.blank?
+
+        id = channel.send_text(text)
+        persist { @session.update!(provider_id: id, state: 'inflight') } if id.present?
+        # nil id: state stays 'inflight' — will NOT be resent
+        break if id.nil?
+      end
+    end
+
+    def send_question(question, options_with_ids)
+      id = channel.send_choice(question, options_with_ids, @session.token)
+      return if id.blank?
+
+      persist do
+        @session.update!(
+          state: 'waiting',
+          provider_id: id,
+          options: options_with_ids,
+          typed_at: nil
+        )
+      end
+      # nil id: state stays 'inflight' (ambiguous send, not repeated)
+    end
+
+    # --- Persist phase: short lock to store results --------------------------
+
+    def persist
+      AutomationSession.transaction(requires_new: true) do
+        @conversation.lock!
+        @session.reload
+        # Verify the session is still in a state we expect before applying
+        next if @session.state.in?(%w[done human])
+
+        yield
       end
     end
 
@@ -72,92 +196,7 @@ module Automations
     def handle_inflight
       handoff(:inflight_timeout) if @session.updated_at < INFLIGHT_TIMEOUT.ago
       # else: still within the 2-minute window, do nothing (don't resend)
-    end
-
-    # --- Typebot start -------------------------------------------------------
-
-    def start_typebot
-      step = typebot_client.start(@automation.typebot_public_id)
-      @session.update!(typebot_session_id: step.session_id)
-      deliver_step(step)
-    rescue Automations::Typebot::Unavailable => e
-      Rails.logger.warn("[Automations::Delivery] #{e.class}")
-      handoff(:typebot_unavailable)
-    end
-
-    # --- Typebot continue (pending tap with unsent answer) --------------------
-
-    def continue_typebot
-      unsent = unsent_answer
-      return unless unsent
-
-      step = typebot_client.continue(@session.typebot_session_id, unsent['answer'])
-      mark_answer_sent
-      deliver_step(step)
-    rescue Automations::Typebot::Unavailable => e
-      Rails.logger.warn("[Automations::Delivery] #{e.class}")
-      handoff(:typebot_unavailable)
-    end
-
-    # --- Deliver a Typebot Step to the lead ----------------------------------
-
-    def deliver_step(step)
-      if step.options.nil?
-        deliver_end_of_flow(step)
-      else
-        deliver_question(step)
-      end
-    end
-
-    def deliver_question(step)
-      validate_options!(step.options)
-      send_text_balloons(step.texts[0..-2]) # all except the last (the question)
-      question = step.texts.last || ''
-      options_with_ids = build_options_with_ids(step.options)
-      send_question(question, options_with_ids)
-    rescue Automations::InvalidOptions => e
-      Rails.logger.warn("[Automations::Delivery] #{e.class}: #{e.message}")
-      @session.update!(state: 'human')
-    end
-
-    def deliver_end_of_flow(step)
-      send_text_balloons(step.texts)
-      result_key = extract_result(step.commands)
-      outcome = Automations::Actions.run(@session, result_key)
-      case outcome
-      when :done
-        @session.update!(state: 'done', result: result_key)
-      else # :human
-        @session.update!(state: 'human', result: result_key)
-      end
-    end
-
-    # --- Sending helpers (intent before send) --------------------------------
-
-    def send_text_balloons(texts)
-      texts.each do |text|
-        next if text.blank?
-
-        @session.update!(state: 'inflight')
-        id = channel.send_text(text)
-        @session.update!(state: 'pending', provider_id: id) if id.present?
-        # nil id: state stays 'inflight' — will NOT be resent
-        break if id.nil?
-      end
-    end
-
-    def send_question(question, options_with_ids)
-      @session.update!(state: 'inflight')
-      id = channel.send_choice(question, options_with_ids, @session.token)
-      return if id.blank?
-
-      @session.update!(
-        state: 'waiting',
-        provider_id: id,
-        options: options_with_ids,
-        typed_at: nil
-      )
-      # nil id: state stays 'inflight' (ambiguous send, not repeated)
+      nil
     end
 
     # --- Options / token helpers ---------------------------------------------

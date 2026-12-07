@@ -82,11 +82,17 @@ RSpec.describe Automations::Channels::Whatsapp do
       expect(msg.content_attributes['automation']).to be(true)
     end
 
-    it 'returns nil without creating a message when provider returns nil' do
+    it 'returns nil but keeps the message record when provider returns nil' do
       allow(provider).to receive(:send_choice).and_return(nil)
       result = subject.send_choice('Pick one', options, token)
 
       expect(result).to be_nil
+      # The message is created before the send (intent before send pattern)
+      # so the echo dedup works even on ambiguous delivery.
+      msg = conversation.messages.where(message_type: :outgoing).last
+      expect(msg).to be_present
+      expect(msg.content_attributes['automation']).to be(true)
+      expect(msg.source_id).to be_nil
     end
   end
 end
