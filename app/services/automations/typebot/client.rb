@@ -89,8 +89,16 @@ module Automations
         return [nil, nil] if input.nil?
         raise Unavailable, 'unsupported typebot input' unless input.is_a?(Hash) && input['type'] == CHOICE_INPUT
 
-        options = Array(input['items']).map { |i| { 'typebot_id' => i['id'], 'title' => i['content'] } }
+        options = Array(input['items']).map { |item| build_option(item) }
         [options, input['type']]
+      end
+
+      # A Typebot option written as "Title | description" carries a row description on WhatsApp lists.
+      # `content` keeps the original text: it is what the Typebot flow expects back when the lead chooses it.
+      def build_option(item)
+        content = item['content'].to_s
+        title, description = content.split('|', 2).map(&:strip)
+        { 'typebot_id' => item['id'], 'title' => title.to_s, 'description' => description.to_s, 'content' => content }
       end
     end
   end

@@ -45,8 +45,23 @@ RSpec.describe Automations::Typebot::Client do
       expect(step.session_id).to eq('sess-1')
       expect(step.texts).to eq(["Olá, tudo bem?\nRicardo"])
       expect(step.commands).to eq([])
-      expect(step.options).to eq([{ 'typebot_id' => 'a', 'title' => 'Sim' }, { 'typebot_id' => 'b', 'title' => 'Não' }])
+      expect(step.options).to eq([{ 'typebot_id' => 'a', 'title' => 'Sim', 'description' => '', 'content' => 'Sim' },
+                                  { 'typebot_id' => 'b', 'title' => 'Não', 'description' => '', 'content' => 'Não' }])
       expect(step.raw_input_type).to eq('choice input')
+    end
+
+    it 'splits "Title | description" into a row title, a description and the original content' do
+      body[:input] = { type: 'choice input', items: [{ id: 'a', content: 'Militar inativo | Da reserva ou reformado' },
+                                                      { id: 'b', content: ' Na ativa |Servidor público | ou militar ' },
+                                                      { id: 'c', content: 'Outra situação' }] }
+      stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_return(status: 200, body: body.to_json, headers: headers)
+
+      options = client.start('pub1').options
+
+      expect(options[0]).to eq('typebot_id' => 'a', 'title' => 'Militar inativo', 'description' => 'Da reserva ou reformado',
+                               'content' => 'Militar inativo | Da reserva ou reformado')
+      expect(options[1]).to include('title' => 'Na ativa', 'description' => 'Servidor público | ou militar')
+      expect(options[2]).to include('title' => 'Outra situação', 'description' => '')
     end
 
     it 'raises Unavailable for a non-choice input' do
