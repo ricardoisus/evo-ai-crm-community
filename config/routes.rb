@@ -306,6 +306,17 @@ Rails.application.routes.draw do
         end
       end
 
+      get 'automations/inboxes', to: 'automations#inboxes'
+      resources :automations, only: %i[index show create update destroy] do
+        member do
+          post :activate
+          post :start_test, path: 'test'
+          post :pause
+          post :duplicate
+          get :sessions
+        end
+      end
+
       get 'cra_qualification/inboxes', to: 'cra_qualification#inboxes'
       get 'cra_qualification/:inbox_id', to: 'cra_qualification#show'
       patch 'cra_qualification/:inbox_id', to: 'cra_qualification#update'
