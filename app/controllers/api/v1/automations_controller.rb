@@ -75,7 +75,14 @@ class Api::V1::AutomationsController < Api::V1::BaseController
   def activate
     return transition_error('Não é possível ativar a partir de "ativa".') if @automation.status == 'active'
 
-    @automation.activate!
+    replace = ActiveModel::Type::Boolean.new.cast(params[:replace_cra_triage])
+    channel = @automation.inbox&.channel
+    return transition_error('Só a caixa da CRA pode substituir a triagem fixa.') if replace && !cra_channel?(channel)
+
+    Automation.transaction do
+      @automation.activate!
+      CraQualification::Flow.pause_entries!(channel) if replace
+    end
     success_response(data: present_one(@automation))
   end
 
@@ -89,7 +96,11 @@ class Api::V1::AutomationsController < Api::V1::BaseController
   def pause
     return transition_error('Só ativa ou em teste pode ser pausada.') unless %w[active test].include?(@automation.status)
 
-    @automation.pause!
+    Automation.transaction do
+      @automation.pause!
+      channel = @automation.inbox&.channel
+      CraQualification::Flow.resume_entries!(channel) if cra_channel?(channel) && ActiveModel::Type::Boolean.new.cast(params[:resume_cra_triage])
+    end
     success_response(data: present_one(@automation))
   end
 
@@ -108,12 +119,25 @@ class Api::V1::AutomationsController < Api::V1::BaseController
 
   def present(automation, stats, overlap)
     Automations::Presenter.automation(automation, stats: stats, overlap: overlap)
+                          .merge('cra_triage' => cra_triage_state(automation))
   end
 
   def present_one(automation)
     stats = Automations::Presenter.stats_by_automation([automation.id])
     peers = Automation.where(status: 'active').to_a
     present(automation, stats[automation.id], Automations::Presenter.overlaps(peers | [automation])[automation.id])
+  end
+
+  def cra_channel?(channel)
+    channel.is_a?(Channel::Whatsapp) && CraQualification::Flow.cra?(channel)
+  end
+
+  def cra_triage_state(automation)
+    channel = automation.inbox&.channel
+    return nil unless cra_channel?(channel)
+
+    { 'entries_paused' => CraQualification::Flow.entries_paused?(channel),
+      'open_sessions' => CraQualificationSession.where.not(state: %w[done human]).count }
   end
 
   def permitted_attributes

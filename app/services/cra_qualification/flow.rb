@@ -15,6 +15,28 @@ module CraQualification
       nil
     end
 
+    PAUSE_KEY = 'cra_qualification_entries_paused_at'
+
+    # New entries are paused while an automation replaces the fixed triage; open sessions keep running here.
+    def self.entries_paused?(channel)
+      cra?(channel) && channel.provider_config[PAUSE_KEY].present?
+    end
+
+    def self.pause_entries!(channel)
+      write_pause(channel, Time.current.utc.iso8601)
+    end
+
+    def self.resume_entries!(channel)
+      write_pause(channel, nil)
+    end
+
+    def self.write_pause(channel, value)
+      config = channel.provider_config.to_h.dup
+      value ? config[PAUSE_KEY] = value : config.delete(PAUSE_KEY)
+      channel.update_column(:provider_config, config)
+    end
+    private_class_method :write_pause
+
     def self.observe(message, selection:)
       conversation = message.conversation
       since = enabled_since(conversation.inbox.channel)
@@ -43,6 +65,7 @@ module CraQualification
 
     def self.eligible_entry?(conversation, message, since)
       conversation.open? && conversation.assignee_id.nil? && conversation.created_at >= since &&
+        !entries_paused?(conversation.inbox.channel) &&
         !AutomationSession.exists?(conversation: conversation) && ad_entry_for?(message, since)
     end
 
