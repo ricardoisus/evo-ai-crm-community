@@ -56,7 +56,8 @@ module Automations
 
           kept = []
           balloon_lines(message).each { |line| line.start_with?(COMMAND_PREFIX) ? commands << parse_command(line) : kept << line }
-          texts << kept.join("\n") unless kept.empty?
+          text = tidy(kept)
+          texts << text unless text.empty?
         end
         options, input_type = parse_input(data['input'])
         Step.new(session_id, texts, commands, options, input_type)
@@ -65,7 +66,13 @@ module Automations
       def balloon_lines(message)
         blocks = message.dig('content', 'richText')
         blocks = [] unless blocks.is_a?(Array)
-        blocks.flat_map { |block| flatten(block).split("\n") }.map(&:rstrip).reject(&:empty?)
+        blocks.flat_map { |block| flatten(block).split("\n", -1).presence || [''] }.map(&:rstrip)
+      end
+
+      # One blank line between paragraphs is kept (the WhatsApp text keeps its spacing); edges and repeats are dropped.
+      def tidy(lines)
+        lines.chunk_while { |a, b| a.empty? == b.empty? }.flat_map { |run| run.first.empty? ? [''] : run }
+             .drop_while(&:empty?).reverse.drop_while(&:empty?).reverse.join("\n")
       end
 
       def flatten(node)

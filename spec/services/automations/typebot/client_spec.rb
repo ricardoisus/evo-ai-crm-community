@@ -50,6 +50,12 @@ RSpec.describe Automations::Typebot::Client do
       expect(step.raw_input_type).to eq('choice input')
     end
 
+    it 'keeps one blank line between paragraphs and drops empty edges' do
+      body[:messages] = [rich([{ text: '' }], [{ text: 'Um' }], [{ text: '' }], [{ text: '' }], [{ text: 'Dois' }], [{ text: '' }])]
+      stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_return(status: 200, body: body.to_json, headers: headers)
+      expect(client.start('pub1').texts).to eq(["Um\n\nDois"])
+    end
+
     it 'splits "Title | description" into a row title, a description and the original content' do
       body[:input] = { type: 'choice input', items: [{ id: 'a', content: 'Militar inativo | Da reserva ou reformado' },
                                                       { id: 'b', content: ' Na ativa |Servidor público | ou militar ' },
