@@ -12,6 +12,7 @@ RSpec.describe Webhooks::InstagramEventsJob, 'automations' do
 
   before do
     allow_any_instance_of(Channel::Instagram).to receive(:subscribe)
+    WebMock::API.stub_request(:post, %r{graph\.instagram\.com/.*/subscribed_apps}).to_return(status: 200, body: '{}')
     allow(Automations::Gatekeeper).to receive(:observe)
   end
 
