@@ -48,6 +48,8 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
       Rails.logger.info("Instagram Events Job Messaging[#{index}]: #{messaging_indifferent.inspect}")
       Rails.logger.info("Instagram Events Job Messaging[#{index}] keys: #{messaging_indifferent.keys.inspect}")
 
+      next if automation_selection?(messaging_indifferent, entry)
+
       # Skip unsupported events like message_edit, reactions, etc.
       if unsupported_event?(messaging_indifferent)
         Rails.logger.info("Instagram Events Job: Skipping unsupported event type: #{messaging_indifferent.keys.inspect}")
@@ -97,6 +99,17 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
         Rails.logger.warn("Instagram Events Job: Supported events are: #{SUPPORTED_EVENTS.inspect}")
       end
     end
+  end
+
+  # Automation option taps (postback / quick reply with an aut- payload) become
+  # incoming messages for the Automations gatekeeper; everything else is untouched.
+  def automation_selection?(messaging, entry)
+    return false if ::Automations::InstagramSelection.payload(messaging).nil?
+
+    channel = find_channel(instagram_id(messaging, entry))
+    return false unless channel.is_a?(Channel::Instagram)
+
+    ::Automations::InstagramSelection.call(messaging, channel)
   end
 
   def agent_message_via_echo?(messaging)
@@ -217,10 +230,25 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
 
   def message(messaging, channel)
     if channel.is_a?(Channel::Instagram)
-      ::Instagram::MessageText.new(messaging, channel).perform
+      result = ::Instagram::MessageText.new(messaging, channel).perform
+      observe_for_automations(messaging, channel)
+      result
     else
       ::Instagram::Messenger::MessageText.new(messaging, channel).perform
     end
+  end
+
+  # Lets the Automations gatekeeper see the stored message (entry triggers, typed
+  # text while options are pending, human replies via echo). Never breaks ingestion.
+  def observe_for_automations(messaging, channel)
+    mid = messaging.dig(:message, :mid)
+    return if mid.blank?
+
+    inbox = ::Inbox.find_by(channel: channel)
+    stored = inbox&.messages&.find_by(source_id: mid)
+    ::Automations::Gatekeeper.observe(stored, selection: nil) if stored
+  rescue StandardError => e
+    Rails.logger.warn("Instagram Events Job: automation observation failed (#{e.class})")
   end
 
   def read(messaging, channel)

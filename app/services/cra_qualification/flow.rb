@@ -44,6 +44,7 @@ module CraQualification
     def self.eligible_entry?(conversation, message, since)
       signal = message.content_attributes['lead_acquisition'] || {}
       message.incoming? && conversation.open? && conversation.assignee_id.nil? && conversation.created_at >= since &&
+        !AutomationSession.exists?(conversation: conversation) &&
         ad_entry?(signal) && signal['provider_message_id'] == message.source_id && Time.iso8601(signal.fetch('occurred_at')) >= since &&
         conversation.messages.where.not(id: message.id).all? { |prior| greeting?(prior) && prior.created_at >= 2.minutes.ago }
     rescue ArgumentError, KeyError

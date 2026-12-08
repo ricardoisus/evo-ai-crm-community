@@ -71,7 +71,7 @@ module CraQualification
                                end
           { title: short, rowId: "craq-#{token}-#{id}" }.merge(description.present? ? { description: description } : {})
         end
-        ['sendList', { title: '', description: t['profile'], buttonText: 'Ver opções', footerText: '', sections: [{ title: 'Opções', rows: rows }] }]
+        list_request(t['profile'], rows)
       when 'military_status'
         button_request(t['military_status'], MILITARY_STATUSES, token)
       when 'diagnosis', 'reform_diagnosis', 'info_diagnosis'
@@ -83,7 +83,28 @@ module CraQualification
 
     def button_request(question, options, token)
       buttons = options.map { |id, title| { type: 'reply', displayText: title, id: "craq-#{token}-#{id}" } }
+      buttons_request(question, buttons)
+    end
+
+    # Request bodies shared with the generic interactive send (Whatsapp::Providers::EvolutionService#send_choice).
+    def buttons_request(question, buttons)
       ['sendButtons', { title: question, buttons: buttons }]
+    end
+
+    def list_request(question, rows)
+      ['sendList', { title: '', description: question, buttonText: 'Ver opções', footerText: '', sections: [{ title: 'Opções', rows: rows }] }]
+    end
+
+    # options: [{ 'id' => 'aut-...', 'title' => '...' }] (string or symbol keys); 1..3 buttons, 4..10 list rows.
+    def choice_request(question, options)
+      choices = Array(options).map { |o| o.to_h.with_indifferent_access }
+      raise ArgumentError, "interactive choice needs 1..10 options, got #{choices.size}" unless (1..10).cover?(choices.size)
+
+      if choices.size <= 3
+        buttons_request(question, choices.map { |o| { type: 'reply', displayText: o[:title], id: o[:id] } })
+      else
+        list_request(question, choices.map { |o| { title: o[:title].to_s.truncate(24), rowId: o[:id] } })
+      end
     end
 
     def label(selection)

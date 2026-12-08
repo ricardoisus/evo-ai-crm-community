@@ -24,6 +24,7 @@ class Whatsapp::AttachedEvolutionMessageService < Whatsapp::IncomingMessageEvolu
   def receive_message
     @raw_message = params[:data]
     @qualification_selection = CraQualification::Interaction.selection(@raw_message) if @raw_message.is_a?(Hash) && CraQualification::Flow.cra?(inbox.channel)
+    @automation_selection = Automations::Selection.parse(@raw_message) if @raw_message.is_a?(Hash) && !@qualification_selection
     normalize_lid_alternate!
     return observe_reaction if reaction?
     return unless processable_observation?
@@ -71,18 +72,33 @@ class Whatsapp::AttachedEvolutionMessageService < Whatsapp::IncomingMessageEvolu
     attach_observed_media if media_attachment?
     LeadAutomations::CaptureEvent.persist_message(@message, raw: @raw_message, inbox: inbox, params: params)
     CraQualification::Flow.observe(@message, selection: @qualification_selection) if CraQualification::Flow.cra?(inbox.channel)
+    Automations::Gatekeeper.observe(@message, selection: @automation_selection)
   end
 
   def ignore_message?
-    @qualification_selection ? false : super
+    return false if @qualification_selection || @automation_selection
+
+    super
   end
 
   def message_type
-    @qualification_selection ? 'text' : super
+    return 'text' if @qualification_selection || @automation_selection
+
+    super
   end
 
   def message_content
-    @qualification_selection ? CraQualification::Interaction.label(@qualification_selection) : super
+    return CraQualification::Interaction.label(@qualification_selection) if @qualification_selection
+    return automation_selection_label if @automation_selection
+
+    super
+  end
+
+  def automation_selection_label
+    index = @automation_selection.split('-').last.to_i
+    session = AutomationSession.open_sessions.find_by(conversation: @conversation)
+    option = session&.options&.dig(index)
+    option ? option['title'] : @automation_selection
   end
 
   def historical?
