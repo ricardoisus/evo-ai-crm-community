@@ -5,7 +5,7 @@ module Automations
     queue_as :scheduled_jobs
 
     def perform
-      AutomationSession.where(state: %w[pending inflight waiting]).find_each do |session|
+      AutomationSession.where(state: AutomationSession::OPEN_STATES).find_each do |session|
         Delivery.new(session).call
       rescue StandardError => e
         Rails.logger.warn("[Automations::SweepJob] action failed (#{e.class})")

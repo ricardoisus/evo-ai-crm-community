@@ -15,6 +15,28 @@ module CraQualification
       nil
     end
 
+    PAUSE_KEY = 'cra_qualification_entries_paused_at'
+
+    # New entries are paused while an automation replaces the fixed triage; open sessions keep running here.
+    def self.entries_paused?(channel)
+      cra?(channel) && channel.provider_config[PAUSE_KEY].present?
+    end
+
+    def self.pause_entries!(channel)
+      write_pause(channel, Time.current.utc.iso8601)
+    end
+
+    def self.resume_entries!(channel)
+      write_pause(channel, nil)
+    end
+
+    def self.write_pause(channel, value)
+      config = channel.provider_config.to_h.dup
+      value ? config[PAUSE_KEY] = value : config.delete(PAUSE_KEY)
+      channel.update_column(:provider_config, config)
+    end
+    private_class_method :write_pause
+
     def self.observe(message, selection:)
       conversation = message.conversation
       since = enabled_since(conversation.inbox.channel)
@@ -42,11 +64,20 @@ module CraQualification
     end
 
     def self.eligible_entry?(conversation, message, since)
+      conversation.open? && conversation.assignee_id.nil? && conversation.created_at >= since &&
+        !entries_paused?(conversation.inbox.channel) &&
+        !AutomationSession.exists?(conversation: conversation) && ad_entry_for?(message, since)
+    end
+
+    # Is this message the entry of an ad lead? The ad signal must belong to this very message, be newer than
+    # `since`, and only recognised greetings (a block may supply the check) from the last 2 minutes may precede it.
+    # Shared by the fixed triage and the `ad` trigger of automations, so both open on exactly the same entries.
+    def self.ad_entry_for?(message, since, &greeting_check)
+      greeting_check ||= method(:greeting?)
       signal = message.content_attributes['lead_acquisition'] || {}
-      message.incoming? && conversation.open? && conversation.assignee_id.nil? && conversation.created_at >= since &&
-        !AutomationSession.exists?(conversation: conversation) &&
-        ad_entry?(signal) && signal['provider_message_id'] == message.source_id && Time.iso8601(signal.fetch('occurred_at')) >= since &&
-        conversation.messages.where.not(id: message.id).all? { |prior| greeting?(prior) && prior.created_at >= 2.minutes.ago }
+      message.incoming? && ad_entry?(signal) && signal['provider_message_id'] == message.source_id &&
+        Time.iso8601(signal.fetch('occurred_at')) >= since &&
+        message.conversation.messages.where.not(id: message.id).all? { |prior| greeting_check.call(prior) && prior.created_at >= 2.minutes.ago }
     rescue ArgumentError, KeyError
       false
     end

@@ -94,6 +94,71 @@ RSpec.describe 'Automations settings API', type: :request do
     expect(session.reload.state).to eq('human')
   end
 
+  context 'with the CRA inbox' do
+    let(:channel) do
+      Channel::Whatsapp.create!(provider: 'evolution', phone_number: '+15550000001',
+                                provider_config: { 'instance_name' => 'CRA', 'existing_instance_attached' => true,
+                                                   'attachment_state' => 'active',
+                                                   'attached_instance_id' => LeadAutomations::CraAcquisition::INSTANCE_ID,
+                                                   'cra_qualification_since' => 1.hour.ago.iso8601 })
+    end
+
+    it 'activate_with_replace_pauses_entries_in_the_same_transaction' do
+      automation = make
+      post "/api/v1/automations/#{automation.id}/activate", params: { replace_cra_triage: true }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(channel.reload.provider_config['cra_qualification_entries_paused_at']).to be_present
+      expect(data['cra_triage']).to include('entries_paused' => true)
+    end
+
+    it 'a_failed_activation_leaves_entries_open' do
+      automation = make(typebot_public_id: nil)
+      post "/api/v1/automations/#{automation.id}/activate", params: { replace_cra_triage: true }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(channel.reload.provider_config).not_to have_key('cra_qualification_entries_paused_at')
+    end
+
+    it 'activate_without_replace_keeps_the_triage_running' do
+      automation = make
+      post "/api/v1/automations/#{automation.id}/activate", as: :json
+      expect(channel.reload.provider_config).not_to have_key('cra_qualification_entries_paused_at')
+    end
+
+    it 'pause_and_test_leave_the_pause_alone_unless_resume_is_asked' do
+      automation = make
+      post "/api/v1/automations/#{automation.id}/activate", params: { replace_cra_triage: true }, as: :json
+      post "/api/v1/automations/#{automation.id}/pause", as: :json
+      expect(channel.reload.provider_config['cra_qualification_entries_paused_at']).to be_present
+      post "/api/v1/automations/#{automation.id}/start_test", as: :json
+      expect(channel.reload.provider_config['cra_qualification_entries_paused_at']).to be_present
+    end
+
+    it 'the_texts_screen_reports_when_entries_are_paused' do
+      inbox
+      get "/api/v1/cra_qualification/#{inbox.id}", as: :json
+      expect(data['entries_paused']).to be(false)
+      CraQualification::Flow.pause_entries!(channel)
+      get "/api/v1/cra_qualification/#{inbox.id}", as: :json
+      expect(data['entries_paused']).to be(true)
+    end
+
+    it 'resume_removes_the_pause' do
+      automation = make
+      post "/api/v1/automations/#{automation.id}/activate", params: { replace_cra_triage: true }, as: :json
+      post "/api/v1/automations/#{automation.id}/pause", params: { resume_cra_triage: true }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(channel.reload.provider_config).not_to have_key('cra_qualification_entries_paused_at')
+      expect(data['cra_triage']).to include('entries_paused' => false)
+    end
+  end
+
+  it 'replace_is_refused_outside_the_cra_inbox' do
+    automation = make
+    post "/api/v1/automations/#{automation.id}/activate", params: { replace_cra_triage: true }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(automation.reload.status).to eq('draft')
+  end
+
   it 'stale_lock_version_returns_409' do
     automation = make
     patch "/api/v1/automations/#{automation.id}", params: { name: 'x', lock_version: 99 }, as: :json

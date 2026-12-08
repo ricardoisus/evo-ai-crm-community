@@ -103,8 +103,15 @@ module CraQualification
       if choices.size <= 3
         buttons_request(question, choices.map { |o| { type: 'reply', displayText: o[:title], id: o[:id] } })
       else
-        list_request(question, choices.map { |o| { title: o[:title].to_s.truncate(24), rowId: o[:id] } })
+        list_request(question, choices.map { |o| choice_row(o) })
       end
+    end
+
+    # Lists show a short description under the title. Buttons have no room for it.
+    def choice_row(option)
+      row = { title: option[:title].to_s.truncate(24), rowId: option[:id] }
+      description = option[:description].to_s.strip
+      description.present? ? row.merge(description: description.truncate(72)) : row
     end
 
     def label(selection)

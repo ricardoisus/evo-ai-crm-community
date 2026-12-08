@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 class AutomationSession < ApplicationRecord
-  STATES = %w[pending inflight waiting done human].freeze
-  OPEN_STATES = %w[pending inflight waiting].freeze
+  # 'move': the flow finished as qualified but the CRM card does not exist yet; the sweep retries the actions.
+  STATES = %w[pending inflight waiting move done human].freeze
+  OPEN_STATES = %w[pending inflight waiting move].freeze
 
   belongs_to :conversation
   belongs_to :automation

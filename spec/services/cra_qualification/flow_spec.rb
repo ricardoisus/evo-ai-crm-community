@@ -53,6 +53,43 @@ RSpec.describe CraQualification::Flow do
     CraQualification::SweepJob.perform_now
   end
 
+  describe 'pausing entries for an automation' do
+    before { described_class.pause_entries!(channel) }
+
+    it 'a_paused_triage_never_opens_a_new_session' do
+      entry
+      expect(CraQualificationSession.count).to eq(0)
+    end
+
+    it 'pausing_entries_does_not_hand_off_open_cra_sessions' do
+      described_class.resume_entries!(channel)
+      entry
+      session = CraQualificationSession.last
+      described_class.pause_entries!(channel)
+      sweep
+      expect(session.reload.state).not_to eq('human')
+      session.update!(state: 'waiting', step: 'profile')
+      choose(session, 'militar', format: :list)
+      expect(session.reload.step).to eq('military_status')
+    end
+
+    it 'resume_reopens_entries' do
+      described_class.resume_entries!(channel)
+      entry
+      expect(CraQualificationSession.count).to eq(1)
+    end
+
+    it 'triage_and_automation_never_both_open_on_one_conversation' do
+      described_class.resume_entries!(channel)
+      automation = Automation.create!(name: 'A', inbox: box, trigger: { 'kind' => 'ad' }, typebot_public_id: 'p',
+                                      actions: { 'humano' => [{ 'type' => 'handoff_human' }] })
+      AutomationSession.create!(conversation: conversation, automation: automation, state: 'waiting',
+                                token: SecureRandom.hex(12), expires_at: 1.day.from_now)
+      entry
+      expect(CraQualificationSession.count).to eq(0)
+    end
+  end
+
   it 'greets before the first question' do
     entry
     sweep

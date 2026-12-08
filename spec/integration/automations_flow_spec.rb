@@ -35,7 +35,7 @@ RSpec.describe 'Automations end to end' do
 
   def entry_message
     conversation.messages.create!(inbox: inbox, content: 'Quero saber mais', message_type: :incoming,
-                                  source_id: SecureRandom.hex, source: :imported,
+                                  source_id: 'entry-1', source: :imported,
                                   content_attributes: { 'lead_acquisition' => signal })
   end
 

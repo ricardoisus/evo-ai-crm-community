@@ -113,7 +113,8 @@ module Automations
         return unless option
 
         answer_entry = {
-          'answer' => option['title'],
+          # The text the Typebot flow expects: the original option, not only the title shown on WhatsApp.
+          'answer' => option['content'].presence || option['title'],
           'typebot_id' => option['typebot_id'],
           'sent' => false
         }
@@ -205,9 +206,12 @@ module Automations
 
       def ad_trigger?(automation, message, phone)
         return true if test_number?(automation, phone)
+        return false if automation.activated_at.blank?
 
-        signal = message.content_attributes['lead_acquisition'] || {}
-        CraQualification::Flow.ad_entry?(signal)
+        # Same rule as the fixed triage; the greeting check follows this inbox's greeting hashes.
+        CraQualification::Flow.ad_entry_for?(message, automation.activated_at) do |prior|
+          greeting_message?(prior, message.conversation)
+        end
       end
 
       def keyword_trigger?(automation, message)

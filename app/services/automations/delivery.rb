@@ -57,6 +57,7 @@ module Automations
       return if @session.state.in?(%w[done human])
       return expire_or_nil if expired_or_timed_out?
       return handle_inflight if @session.state == 'inflight'
+      return retry_actions if @session.state == 'move'
       return unless @session.state == 'pending'
 
       prepare_claim
@@ -69,6 +70,17 @@ module Automations
     def expire_or_nil
       reason = @session.expires_at <= Time.current ? :expired : :wait_timeout
       handoff(reason)
+      nil
+    end
+
+    # The flow already ended as qualified and every message was sent. Only the CRM actions are repeated
+    # (no HTTP involved), under the same lock; nothing is resent. Expiry is checked before, in `claim`.
+    def retry_actions
+      case Automations::Actions.run(@session, @session.result)
+      when :done then @session.update!(state: 'done')
+      when :pending then nil # card still on the way: the next sweep tries again
+      else @session.update!(state: 'human')
+      end
       nil
     end
 
@@ -136,6 +148,8 @@ module Automations
         case outcome
         when :done
           @session.update!(state: 'done', result: result_key)
+        when :pending
+          @session.update!(state: 'move', result: result_key)
         else # :human
           @session.update!(state: 'human', result: result_key)
         end

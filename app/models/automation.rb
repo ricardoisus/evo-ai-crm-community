@@ -4,6 +4,7 @@ class Automation < ApplicationRecord
   STATUSES = %w[draft test active paused].freeze
   TRIGGER_KINDS = %w[ad first_message keyword].freeze
   ACTION_TYPES = %w[move_to_stage add_labels cra_qualified handoff_human handoff_ai].freeze
+  DESCRIPTION_MAX = 72
 
   belongs_to :inbox
   has_many :automation_sessions, dependent: :destroy
@@ -35,9 +36,14 @@ class Automation < ApplicationRecord
 
     title_max = Automations::ChannelLimits.title_max_for(limits, list.size)
     list.each do |option|
-      title = option.with_indifferent_access[:title].to_s
+      option = option.with_indifferent_access
+      title = option[:title].to_s
       raise Automations::InvalidOptions, "title blank" if title.blank?
       raise Automations::InvalidOptions, "title too long (max #{title_max})" if title.length > title_max
+      # Only list rows show a description; buttons ignore it.
+      if list.size > limits[:button_max] && option[:description].to_s.length > DESCRIPTION_MAX
+        raise Automations::InvalidOptions, "description too long (max #{DESCRIPTION_MAX})"
+      end
     end
     true
   end

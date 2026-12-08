@@ -143,7 +143,7 @@ RSpec.describe Automations::Gatekeeper do
   describe '.observe' do
     it 'creates_a_session_for_an_ad_entry_in_an_active_automation' do
       automation = build_automation(trigger: { 'kind' => 'ad' })
-      msg = incoming_message(content_attributes: { 'lead_acquisition' => ad_signal })
+      msg = incoming_message(source_id: 'entry-1', content_attributes: { 'lead_acquisition' => ad_signal })
       observe(msg)
 
       session = AutomationSession.sole
@@ -157,7 +157,7 @@ RSpec.describe Automations::Gatekeeper do
 
     it 'ignores_a_draft_automation' do
       build_automation(status: 'draft', activated_at: nil)
-      msg = incoming_message(content_attributes: { 'lead_acquisition' => ad_signal })
+      msg = incoming_message(source_id: 'entry-1', content_attributes: { 'lead_acquisition' => ad_signal })
       observe(msg)
       expect(AutomationSession.count).to eq(0)
     end

@@ -2,7 +2,8 @@
 
 module Automations
   # Runs the CRM actions an automation configured for a Typebot result.
-  # Returns :done, or :human when a person has to take over.
+  # Returns :done, :pending (the CRM card is not created yet; try again later) or :human
+  # when a person has to take over.
   class Actions
     def self.run(session, result)
       new(session).run(result)
@@ -16,7 +17,9 @@ module Automations
 
     def run(result)
       @automation.actions.fetch(result, []).each do |action|
-        return :human unless perform(action) == :done
+        outcome = perform(action)
+        return :pending if outcome == :pending
+        return :human unless outcome == :done
       end
       :done
     rescue StandardError => e
@@ -62,7 +65,11 @@ module Automations
     def cra_qualified
       result = CraQualification::Qualifier.call(conversation: @conversation, entry_message: @session.entry_message,
                                                 simulate_events: @automation.status == 'test')
-      result == :done ? :done : :human
+      case result
+      when :done then :done
+      when :pending then :pending
+      else :human
+      end
     end
   end
 end

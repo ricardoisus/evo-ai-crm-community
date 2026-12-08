@@ -56,7 +56,8 @@ module Automations
 
           kept = []
           balloon_lines(message).each { |line| line.start_with?(COMMAND_PREFIX) ? commands << parse_command(line) : kept << line }
-          texts << kept.join("\n") unless kept.empty?
+          text = tidy(kept)
+          texts << text unless text.empty?
         end
         options, input_type = parse_input(data['input'])
         Step.new(session_id, texts, commands, options, input_type)
@@ -65,7 +66,13 @@ module Automations
       def balloon_lines(message)
         blocks = message.dig('content', 'richText')
         blocks = [] unless blocks.is_a?(Array)
-        blocks.flat_map { |block| flatten(block).split("\n") }.map(&:rstrip).reject(&:empty?)
+        blocks.flat_map { |block| flatten(block).split("\n", -1).presence || [''] }.map(&:rstrip)
+      end
+
+      # One blank line between paragraphs is kept (the WhatsApp text keeps its spacing); edges and repeats are dropped.
+      def tidy(lines)
+        lines.chunk_while { |a, b| a.empty? == b.empty? }.flat_map { |run| run.first.empty? ? [''] : run }
+             .drop_while(&:empty?).reverse.drop_while(&:empty?).reverse.join("\n")
       end
 
       def flatten(node)
@@ -89,8 +96,16 @@ module Automations
         return [nil, nil] if input.nil?
         raise Unavailable, 'unsupported typebot input' unless input.is_a?(Hash) && input['type'] == CHOICE_INPUT
 
-        options = Array(input['items']).map { |i| { 'typebot_id' => i['id'], 'title' => i['content'] } }
+        options = Array(input['items']).map { |item| build_option(item) }
         [options, input['type']]
+      end
+
+      # A Typebot option written as "Title | description" carries a row description on WhatsApp lists.
+      # `content` keeps the original text: it is what the Typebot flow expects back when the lead chooses it.
+      def build_option(item)
+        content = item['content'].to_s
+        title, description = content.split('|', 2).map(&:strip)
+        { 'typebot_id' => item['id'], 'title' => title.to_s, 'description' => description.to_s, 'content' => content }
       end
     end
   end
