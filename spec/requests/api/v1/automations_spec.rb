@@ -133,6 +133,15 @@ RSpec.describe 'Automations settings API', type: :request do
       expect(channel.reload.provider_config['cra_qualification_entries_paused_at']).to be_present
     end
 
+    it 'the_texts_screen_reports_when_entries_are_paused' do
+      inbox
+      get "/api/v1/cra_qualification/#{inbox.id}", as: :json
+      expect(data['entries_paused']).to be(false)
+      CraQualification::Flow.pause_entries!(channel)
+      get "/api/v1/cra_qualification/#{inbox.id}", as: :json
+      expect(data['entries_paused']).to be(true)
+    end
+
     it 'resume_removes_the_pause' do
       automation = make
       post "/api/v1/automations/#{automation.id}/activate", params: { replace_cra_triage: true }, as: :json

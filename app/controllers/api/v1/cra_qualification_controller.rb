@@ -72,6 +72,7 @@ class Api::V1::CraQualificationController < Api::V1::BaseController
       'inbox_id' => @inbox.id,
       'enabled' => since.present? && since <= Time.current,
       'since' => since&.utc&.iso8601,
+      'entries_paused' => CraQualification::Flow.entries_paused?(@channel),
       'texts' => CraQualification::Interaction.texts(@channel),
       'defaults' => CraQualification::Interaction::TEXT_KEYS,
       'max_length' => CraQualification::Interaction::MAX_TEXT_LENGTH,
