@@ -26,7 +26,6 @@ RSpec.describe 'Automations settings API', type: :request do
       Current.authentication_method = 'service_token'
     end
     allow(user).to receive(:administrator?).and_return(is_admin)
-    allow_any_instance_of(Api::V1::AutomationsController).to receive(:require_admin) { head :forbidden unless is_admin }
   end
 
   after { Current.reset }
