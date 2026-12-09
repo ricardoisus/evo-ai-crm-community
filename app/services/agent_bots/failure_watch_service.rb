@@ -1,6 +1,6 @@
 # Vigia de falhas do agente de IA numa conversa (Vetorial/Incon, 09/12/2026).
 #
-# Liga por agente: agent_bots.bot_config['failure_watch'] = {
+# Liga por canal: agent_bot_inboxes.failure_watch = {   (vínculo canal↔agente; alternativa: agent_bots.bot_config['failure_watch'])
 #   'enabled' => true,
 #   'label' => 'ia-desativada',            # etiqueta posta quando a IA é desativada (padrão)
 #   'silence_minutes' => 5,                # tempo sem resposta do agente para agir (padrão 5)
@@ -9,6 +9,10 @@
 #   'pipeline_id' => '<uuid>', 'pipeline_stage_id' => '<uuid>',  # opcional: garante o card no pipeline
 #   'disqualified_pipeline_stage_id' => '<uuid>'                   # opcional: etapa do desqualificado (ex.: Perdido)
 # }
+#
+# A configuração mora no vínculo porque o evo-ai-core-service reescreve agent_bots.bot_config inteiro a cada edição do
+# agente (modelo, prompt) e apagava a chave failure_watch (aconteceu em 09/12/2026). Grave pelo
+# POST /inboxes/:id/set_agent_bot com agent_bot_config.failure_watch.
 #
 # O agente também se desativa sozinho (lead totalmente desqualificado) pela ferramenta HTTP desativar_ia ->
 # POST /public/api/v1/agent_bots/disable_ai (Public::Api::V1::AgentBotActionsController) -> #disable_by_agent!.
@@ -42,8 +46,20 @@ class AgentBots::FailureWatchService
   def initialize(conversation:, agent_bot:, now: Time.current)
     @conversation = conversation
     @agent_bot = agent_bot
-    @config = (agent_bot.bot_config || {})['failure_watch'] || {}
     @now = now
+    @config = self.class.config_for(agent_bot: agent_bot, agent_bot_inbox: agent_bot_inbox)
+  end
+
+  # Vínculo canal↔agente primeiro (não é tocado pelo core); bot_config só como alternativa antiga.
+  def self.config_for(agent_bot:, agent_bot_inbox:)
+    from_inbox = agent_bot_inbox.respond_to?(:failure_watch) ? agent_bot_inbox.failure_watch : nil
+    return from_inbox.to_h.stringify_keys if from_inbox.present?
+
+    ((agent_bot&.bot_config || {})['failure_watch'] || {}).to_h.stringify_keys
+  end
+
+  def self.enabled?(config)
+    ActiveModel::Type::Boolean.new.cast(config['enabled']) == true
   end
 
   def label_title
