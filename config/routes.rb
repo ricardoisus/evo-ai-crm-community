@@ -805,6 +805,9 @@ Rails.application.routes.draw do
 
         resources :leads, only: [:create]
 
+        # Ações pedidas pelo próprio agente de IA (ferramenta HTTP), autenticadas pela api_key do agente.
+        post 'agent_bots/disable_ai', to: 'agent_bot_actions#disable_ai'
+
         # Anonymous lead-capture forms (B14.01): resolved by public slug, no API key.
         get  'forms/:slug',             to: 'forms#show'
         post 'forms/:slug/submissions', to: 'forms#create'
