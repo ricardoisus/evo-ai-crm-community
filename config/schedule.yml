@@ -40,6 +40,13 @@ agent_bots_inactivity_check_scheduler_job:
   queue: scheduled_jobs
   description: 'Check inactive conversations and process inactivity actions'
 
+# executed At every minute: failure watch of AI agents (silent agent / message refused by the channel)
+agent_bots_failure_watch_scheduler_job:
+  cron: '* * * * *'
+  class: 'AgentBots::FailureWatchSchedulerJob'
+  queue: scheduled_jobs
+  description: 'Detect unanswered or refused messages in AI-agent conversations, retry once, then disable the AI'
+
 # executed At every minute to fire stage-level inactivity automation rules
 pipelines_stage_inactivity_check_scheduler_job:
   cron: '* * * * *'
