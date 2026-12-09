@@ -375,6 +375,11 @@ class AgentBotListener < BaseListener
     Rails.logger.info "[AgentBot Listener] DeleteSessionJob scheduled for conversation #{conversation.id}"
   end
 
+  # Entrega um payload já montado ao agente (usado depois da transcrição do áudio).
+  def dispatch_bot_payload(agent_bot, payload)
+    process_webhook_bot_event(agent_bot, payload)
+  end
+
   private
 
   def connected_agent_bot_exist?(inbox)
@@ -424,9 +429,28 @@ class AgentBotListener < BaseListener
   end
 
   def process_message_event(method_name, agent_bot, message, _event)
+    if transcribe_audio_first?(method_name, agent_bot, message)
+      Rails.logger.info "[AgentBot Listener] Audio received with per-inbox transcription on; transcribing before dispatch (message #{message.id})"
+      AgentBots::TranscribeAudioAndDispatchJob.perform_later(agent_bot.id, message.id, method_name)
+      return
+    end
+
     # Only webhook bots are supported
     payload = message.webhook_data.merge(event: method_name)
     process_webhook_bot_event(agent_bot, payload)
+  end
+
+  # Transcrição por canal: só para mensagem nova com áudio, no canal cujo vínculo com o
+  # agente tem audio_transcription_enabled. Demais canais seguem exatamente como antes.
+  def transcribe_audio_first?(method_name, agent_bot, message)
+    return false unless method_name == 'message_created'
+    return false unless message.incoming?
+
+    agent_bot_inbox = message.inbox&.agent_bot_inbox
+    return false unless agent_bot_inbox&.audio_transcription_active?
+    return false unless agent_bot_inbox.agent_bot_id == agent_bot.id
+
+    message.attachments.any?(&:audio?)
   end
 
 

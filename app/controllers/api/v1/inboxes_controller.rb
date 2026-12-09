@@ -209,6 +209,11 @@ module Api
                 Rails.logger.info "[InboxesController] Set facebook_allowed_post_ids: #{agent_bot_inbox.facebook_allowed_post_ids.inspect}"
               end
 
+              if config_params.key?(:audio_transcription_enabled)
+                agent_bot_inbox.audio_transcription_enabled =
+                  ActiveModel::Type::Boolean.new.cast(config_params[:audio_transcription_enabled]) || false
+              end
+
               # Handle moderation configuration
               if config_params.key?(:moderation_enabled)
                 agent_bot_inbox.moderation_enabled = config_params[:moderation_enabled] || false
