@@ -5,6 +5,7 @@
 #  id                               :uuid             not null, primary key
 #  allowed_conversation_statuses    :jsonb            not null
 #  allowed_label_ids                :jsonb            not null
+#  audio_transcription_enabled      :boolean          default(FALSE), not null
 #  auto_approve_responses           :boolean          default(FALSE), not null
 #  auto_reject_explicit_words       :boolean          default(FALSE), not null
 #  auto_reject_offensive_sentiment  :boolean          default(FALSE), not null
@@ -58,6 +59,12 @@ class AgentBotInbox < ApplicationRecord
 
   # Valid Facebook interaction types
   VALID_FACEBOOK_INTERACTION_TYPES = %w[comments_only messages_only both].freeze
+
+  # Transcrição de áudio por canal: só com o vínculo ativo, a opção ligada e um agente
+  # nativo (evo_ai), cuja própria chave faz a transcrição no processor.
+  def audio_transcription_active?
+    active? && audio_transcription_enabled? && agent_bot&.evo_ai_provider? && agent_bot.outgoing_url.present?
+  end
 
   # Check if conversation status is allowed
   # Default to 'pending' if no statuses are configured

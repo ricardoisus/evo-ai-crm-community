@@ -56,6 +56,7 @@ module AgentBotSerializer
       facebook_interaction_type: agent_bot_inbox.facebook_interaction_type || 'both',
       facebook_allowed_post_ids: agent_bot_inbox.facebook_allowed_post_ids || [],
       moderation_enabled: agent_bot_inbox.moderation_enabled || false,
+      audio_transcription_enabled: agent_bot_inbox.audio_transcription_enabled || false,
       explicit_words_filter: agent_bot_inbox.explicit_words_filter || [],
       sentiment_analysis_enabled: agent_bot_inbox.sentiment_analysis_enabled || false,
       auto_approve_responses: agent_bot_inbox.auto_approve_responses || false,
