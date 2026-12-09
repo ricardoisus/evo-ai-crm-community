@@ -394,9 +394,11 @@ class Message < ApplicationRecord
     # Check if message was processed by the agent using agent_bot_inbox configuration
     agent_bot_inbox = conversation.inbox.agent_bot_inbox
     if agent_bot_inbox&.should_process_conversation?(conversation)
-      # Message will be processed by agent and already saved in AI processor
-      # Don't sync to avoid duplicates
-      return
+      # Incoming messages and the bot's own replies already live in the AI processor
+      # session: don't sync them (duplicates). Outgoing messages written by a person or
+      # sent through the API (e.g. an opening/follow-up sent by an automation) never pass
+      # through the processor, so the agent would answer without seeing them: sync those.
+      return unless outgoing_not_from_agent_bot?
     end
 
     # Message was NOT processed by agent (conversation being handled by human, etc.)
@@ -568,6 +570,10 @@ class Message < ApplicationRecord
 
   def publish_message_deleted
     publish(:message_deleted, data: { message: self, api_access_token: Current.api_access_token })
+  end
+
+  def outgoing_not_from_agent_bot?
+    outgoing? && !sender.is_a?(AgentBot)
   end
 
   def transcribe_incoming_audio
