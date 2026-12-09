@@ -66,6 +66,19 @@ RSpec.describe Api::V1::InboxesController, type: :controller do
 
         controller.send(:set_agent_bot)
       end
+
+      it 'grava o vigia de falhas no vínculo, mantendo os status enviados' do
+        params = ActionController::Parameters.new(
+          agent_bot_config: { allowed_conversation_statuses: %w[pending open],
+                              failure_watch: { enabled: true, silence_minutes: 5, notify_user_ids: ['u1'] } }
+        )
+        allow(controller).to receive(:params).and_return(params)
+        expect(agent_bot_inbox).to receive(:allowed_conversation_statuses=).with(%w[pending open])
+        expect(agent_bot_inbox).to receive(:failure_watch=)
+          .with({ 'enabled' => true, 'silence_minutes' => 5, 'notify_user_ids' => ['u1'] })
+
+        controller.send(:set_agent_bot)
+      end
     end
   end
 

@@ -179,6 +179,44 @@ RSpec.describe AgentBots::FailureWatchService do
       expect(listener).to have_received(:dispatch_bot_payload).once
       expect(other.bot_config.to_h['failure_watch']).to be_nil
     end
+
+    it 'não roda quando o vigia está desligado no vínculo e no bot' do
+      bot.update_column(:bot_config, {})
+      msg(:incoming, 10.minutes.ago)
+      conversation.update_column(:last_activity_at, 10.minutes.ago)
+      described_class.new.perform
+      expect(listener).not_to have_received(:dispatch_bot_payload)
+    end
+  end
+
+  describe 'configuração no vínculo canal↔agente' do
+    # O evo-ai-core-service reescreve agent_bots.bot_config inteiro a cada edição do agente (09/12/2026).
+    before do
+      abi.update!(failure_watch: config.merge('silence_minutes' => 10))
+      bot.update_column(:bot_config, { 'send_as_reply' => false })
+    end
+
+    it 'o vigia continua ligado depois que o core apaga o bot_config, e usa a config do vínculo' do
+      msg(:incoming, t0)
+      expect(run(t0 + 6.minutes)).to be_nil # silêncio de 10 min vem do vínculo
+      expect(run(t0 + 11.minutes)).to eq('tentado_mudo')
+    end
+
+    it 'o agendador encontra o canal pelo vínculo' do
+      msg(:incoming, 15.minutes.ago)
+      conversation.update_column(:last_activity_at, 15.minutes.ago)
+      AgentBots::FailureWatchSchedulerJob.new.perform
+      expect(listener).to have_received(:dispatch_bot_payload).once
+    end
+
+    it 'o vínculo prevalece sobre o bot_config' do
+      abi.update!(failure_watch: { 'enabled' => false })
+      bot.update_column(:bot_config, { 'failure_watch' => config })
+      msg(:incoming, 15.minutes.ago)
+      conversation.update_column(:last_activity_at, 15.minutes.ago)
+      AgentBots::FailureWatchSchedulerJob.new.perform
+      expect(listener).not_to have_received(:dispatch_bot_payload)
+    end
   end
 end
 

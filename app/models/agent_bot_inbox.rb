@@ -13,6 +13,7 @@
 #  facebook_allowed_post_ids        :jsonb            not null
 #  facebook_comment_replies_enabled :boolean          default(FALSE), not null
 #  facebook_interaction_type        :string           default("both"), not null
+#  failure_watch                    :jsonb            not null
 #  ignored_label_ids                :jsonb            not null
 #  moderation_enabled               :boolean          default(FALSE), not null
 #  sentiment_analysis_enabled       :boolean          default(FALSE), not null
@@ -253,6 +254,7 @@ class AgentBotInbox < ApplicationRecord
     self.facebook_interaction_type ||= 'both'
     self.facebook_allowed_post_ids ||= []
     self.explicit_words_filter ||= []
+    self.failure_watch ||= {} if has_attribute?(:failure_watch)
   end
 
   def validate_allowed_conversation_statuses
