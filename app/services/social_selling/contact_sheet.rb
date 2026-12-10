@@ -14,6 +14,13 @@ class SocialSelling::ContactSheet
   QUALITIES = [80, 68, 56, 45].freeze
   MAX_BYTES = 350_000
   BACKGROUND = [255, 255, 255].freeze
+  GLYPHS = {
+    '0' => %w[01110 10001 10011 10101 11001 10001 01110], '1' => %w[00100 01100 00100 00100 00100 00100 01110],
+    '2' => %w[01110 10001 00001 00010 00100 01000 11111], '3' => %w[11110 00001 00001 01110 00001 00001 11110],
+    '4' => %w[00010 00110 01010 10010 11111 00010 00010], '5' => %w[11111 10000 11110 00001 00001 10001 01110],
+    '6' => %w[00110 01000 10000 11110 10001 10001 01110], '7' => %w[11111 00001 00010 00100 01000 01000 01000],
+    '8' => %w[01110 10001 10001 01110 10001 10001 01110], '9' => %w[01110 10001 10001 01111 00001 00010 01100]
+  }.freeze
 
   # items: [{ caption: 'foto de perfil', url: 'data:image/...;base64,...' }, ...] na ordem dos quadros.
   # Retorna Result (data_url JPEG, legendas dos quadros mantidos) ou nil se nenhuma imagem decodificar.
@@ -68,16 +75,26 @@ class SocialSelling::ContactSheet
     nil
   end
 
-  # Nº do quadro no canto (1 = primeiro item). Sem fonte/pango na libvips: segue sem número.
+  # Nº do quadro no canto (1 = primeiro item), em dígitos de bitmap 5x7: a imagem de produção não tem fontes
+  # (Vips::Image.text sai como caixas vazias), então nada depende de fontconfig/pango.
   def label(img, number)
-    text = Vips::Image.text(number.to_s, font: 'sans bold', dpi: [img.width / 3, 60].max)
-    w = text.width + 10
-    h = text.height + 6
-    img = img.draw_rect([0, 0, 0], 0, 0, w, h, fill: true)
-    mask = text.embed(5, 3, img.width, img.height)
-    mask.ifthenelse([255, 255, 255], img, blend: true).cast(:uchar)
+    mask = digits_mask(number.to_s, [img.width / 75, 2].max)
+    pad = mask.height / 5
+    img = img.draw_rect([0, 0, 0], 0, 0, mask.width + (2 * pad), mask.height + (2 * pad), fill: true)
+    mask.embed(pad, pad, img.width, img.height).ifthenelse([255, 255, 255], img).cast(:uchar)
   rescue Vips::Error
     img
+  end
+
+  def digits_mask(text, scale)
+    rows = Array.new(7) { [] }
+    text.each_char.with_index do |char, i|
+      GLYPHS.fetch(char).each_with_index do |row, y|
+        rows[y].concat(row.chars.map { |bit| bit == '1' ? 255 : 0 })
+        rows[y] << 0 if i < text.size - 1
+      end
+    end
+    Vips::Image.new_from_array(rows).cast(:uchar).zoom(scale, scale)
   end
 
   def decode(url)

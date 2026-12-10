@@ -53,6 +53,20 @@ RSpec.describe SocialSelling::ContactSheet do
     expect(decode(sheet).bands).to eq(3)
   end
 
+  it 'numera o quadro no canto com dígitos de bitmap (a imagem de produção não tem fontes)' do
+    gray = Vips::Image.black(300, 300).add(128).cast(:uchar)
+    expect(Vips::Image).not_to receive(:text)
+    sheet = described_class.build((1..10).map { |i| { caption: "q#{i}", url: data_url(gray, :png) } })
+    img = decode(sheet).extract_band(0)
+    tile = described_class::TILES.first + described_class::SHIM
+    corner = ->(x, y) { img.crop(x, y, 20, 24) }
+    [[0, 0], [tile, 0], [0, 2 * tile]].each do |x, y| # quadros 1, 2 e 9 (10 tem dois dígitos)
+      expect(corner.call(x, y).min).to be < 40
+      expect(corner.call(x, y).max).to be > 215
+    end
+    expect(img.crop(tile / 2, tile / 2, 20, 20).avg).to be_within(10).of(128) # centro intacto
+  end
+
   it 'nil quando nenhuma imagem decodifica' do
     expect(described_class.build([{ caption: 'post 1', url: 'data:image/jpeg;base64,AAAA' }])).to be_nil
     expect(described_class.build([])).to be_nil
