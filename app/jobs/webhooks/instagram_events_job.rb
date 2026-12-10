@@ -5,8 +5,9 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
   # @return [Array] We will support further events like reaction or seen in future
   SUPPORTED_EVENTS = [:message, :read].freeze
 
-  def perform(entries)
+  def perform(entries, verified_meta: false)
     @entries = entries
+    @verified_meta = verified_meta
 
     sender_id_value = sender_id || 'unknown'
     ig_account_id_value = ig_account_id || 'unknown'
@@ -32,7 +33,7 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
 
   def process_single_entry(entry)
     # Comentários (entry.changes): gatilho do diagnóstico do Social Selling, só nas caixas que o ligaram.
-    ::SocialSelling::CommentTrigger.ingest(entry) if entry[:changes].present?
+    ::SocialSelling::CommentTrigger.ingest(entry) if @verified_meta && entry[:changes].present?
 
     if test_event?(entry)
       process_test_event(entry)
@@ -119,6 +120,7 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
   # Toque no botão "Liberar diagnóstico" da resposta privada a um comentário (SocialSelling::CommentTrigger).
   def diagnostic_postback?(messaging, entry)
     return false if ::SocialSelling::CommentTrigger.postback_payload(messaging).nil?
+    return true unless @verified_meta
 
     channel = find_channel(instagram_id(messaging, entry))
     return false unless channel.is_a?(Channel::Instagram)
@@ -195,8 +197,10 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
     @entries&.each do |entry|
       messaging_array = entry[:messaging] || entry[:standby] || []
       messaging_array.each do |messaging|
-        # Skip unsupported events
-        next if unsupported_event?(messaging.with_indifferent_access)
+        # O toque inicial usa a mesma trava da primeira DM do perfil.
+        messaging = messaging.with_indifferent_access
+        diagnostic_tap = @verified_meta && ::SocialSelling::CommentTrigger.postback_payload(messaging)
+        next if unsupported_event?(messaging) && !diagnostic_tap
 
         # Return sender id if available
         if messaging[:sender]&.dig(:id).present?

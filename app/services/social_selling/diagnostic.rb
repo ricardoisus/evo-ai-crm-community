@@ -106,7 +106,7 @@ module SocialSelling::Diagnostic
   def start!(conversation, event)
     st = state(conversation).merge(
       'event_id' => event.id, 'comment_id' => event.comment_id, 'media_id' => event.media_id, 'ad_id' => event.ad_id,
-      'comment_text' => event.text.to_s.first(300), 'username' => event.username
+      'comment_text' => event.text, 'username' => event.username
     )
     st['started_at'] ||= Time.current.iso8601
     write!(conversation, st)
@@ -167,8 +167,7 @@ module SocialSelling::Diagnostic
     I18n.transliterate(text.to_s).downcase.gsub(/[^a-z0-9$]+/, ' ').strip
   end
 
-  # Rótulo do botão (ou resposta digitada já interpretada pelo agente) -> valor do formulário. Sem correspondência, vai o
-  # texto como veio (o n8n pontua 0, sem inventar).
+  # Rótulo do botão (ou resposta digitada já interpretada pelo agente) -> valor do formulário.
   def answer_value(question, raw)
     q = QUESTIONS[question]
     raw = raw.to_s.strip
@@ -177,7 +176,22 @@ module SocialSelling::Diagnostic
 
     target = normalize(raw)
     found = q['opcoes'].find { |o| ([o['valor']] + o['labels']).any? { |l| normalize(l) == target } }
-    found ? found['valor'] : raw.first(200)
+    found&.fetch('valor')
+  end
+
+  def required_fields(fields)
+    required = %w[nome whatsapp marca posicao consignacao]
+    segment = answer_value('outro_segmento', fields['outro_segmento'])
+    other_brand = answer_value('marca', fields['marca']) == 'Trabalho em outro segmento'
+    required << 'outro_segmento' if other_brand
+    required << 'segmento_texto' if other_brand && segment == 'Outro segmento'
+    required << (other_brand && segment == 'Lingerie / moda íntima' ? 'capacidade' : 'estoque')
+  end
+
+  def missing_fields(fields)
+    required_fields(fields).reject do |key|
+      QUESTIONS.key?(key) ? answer_value(key, fields[key]).present? : fields[key].present?
+    end
   end
 
   # Respostas do agente ({ 'marca' => 'Marca de semijoias', ... }) -> { título da pergunta => valor }.
@@ -187,7 +201,7 @@ module SocialSelling::Diagnostic
     out[NAME_FIELD] = fields['nome'] if fields['nome'].present?
     out[PHONE_FIELD] = fields['whatsapp'] if fields['whatsapp'].present?
     out[EMAIL_FIELD] = fields['email'] if fields['email'].present?
-    ANSWER_FIELDS.each do |key|
+    (required_fields(fields) & ANSWER_FIELDS).each do |key|
       value = answer_value(key, fields[key])
       out[QUESTIONS[key]['campo']] = value if value
     end
@@ -199,9 +213,9 @@ module SocialSelling::Diagnostic
     st = state(conversation)
     return {} if st['started_at'].blank?
 
-    marca = answer_value('marca', fields.to_h.stringify_keys['marca'])
-    segmento = fields.to_h.stringify_keys['segmento'].presence ||
-               (marca == 'Tenho uma marca de semijoias' ? 'Semijoias' : answer_value('outro_segmento', fields.to_h.stringify_keys['outro_segmento']))
+    fields = fields.to_h.stringify_keys
+    marca = answer_value('marca', fields['marca'])
+    segmento = marca == 'Tenho uma marca de semijoias' ? 'Semijoias' : answer_value('outro_segmento', fields['outro_segmento'])
     { segmento: segmento, origem: ORIGIN, form_id: FORM_ID, form_name: FORM_NAME, respostas: answers(fields),
       comentario: { texto: st['comment_text'], publicacao_id: st['media_id'], anuncio_id: st['ad_id'],
                     comentario_id: st['comment_id'] }.compact }

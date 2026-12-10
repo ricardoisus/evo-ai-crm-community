@@ -2,12 +2,13 @@
 
 Fluxo aprovado por Ricardo em 10/12/2026 para a caixa **inconvendas**. **DESLIGADO por padrão.**
 Ligar com `social_selling_settings.config.comment_trigger_enabled = true`, pela API do Social Selling ou por job Rails.
+O endpoint exige a assinatura X-Hub-Signature-256 validada com `INSTAGRAM_APP_SECRET` para comentários e toques do diagnóstico.
 O motor de comentários da AMH continua intocado. Daqui só vieram as peças: casamento da palavra, transporte `recipient.comment_id` e idempotência por comentário.
 
 ## Peças
 | Peça | Arquivo |
 |---|---|
-| Entrada do webhook (`entry.changes`, field `comments`/`live_comments`) | `Webhooks::InstagramEventsJob` → `SocialSelling::CommentTrigger.ingest` |
+| Entrada do webhook (`entry.changes`, field `comments`) | `Webhooks::InstagramEventsJob` → `SocialSelling::CommentTrigger.ingest` |
 | Registro e idempotência por comentário | `SocialSellingCommentEvent`, índice único `inbox_id + comment_id` (migração `20261210230000`) |
 | Resposta privada com botão postback + resposta pública sorteada | `SocialSelling::CommentReplyJob` → `CommentTrigger#reply!` |
 | Toque no botão (`ssdiag:<evento>`) → convite (saída) + toque (entrada) na conversa, modo diagnóstico | `CommentTrigger.postback` / `#start!`, `SocialSelling::Diagnostic.start!` |
@@ -18,14 +19,17 @@ O motor de comentários da AMH continua intocado. Daqui só vieram as peças: ca
 ## Regras do gatilho
 - **Casamento:** palavra inteira, sem diferenciar maiúscula/minúscula ou acento (`comment_keywords`, padrão `venda`, `vendas`).
 - **Ignorados:**
-  - a própria conta e as `exclude_usernames`;
+  - a própria conta, as `exclude_usernames` e a conta/caixa reservada da AMH;
   - o mesmo perfil de novo (já respondido, incerto ou iniciado);
   - prospect em `conversa_existente`/`abordado`/`respondeu`, ou com conversa lida do Direct;
   - contato com mensagens na caixa, ou com `social_lead`;
-  - comentário com mais de 7 dias.
+  - comentário com mais de 7 dias (a partir do timestamp do webhook).
+- A reserva do convite compartilha a trava da configuração da caixa com a abertura do Social Selling. Um convite em andamento impede a abertura simultânea; quando enviado ou incerto, o prospect sai da fila de aberturas.
 - **Uma resposta privada só:** resultado incerto (5xx ou erro de transporte) não é repetido.
 - **Resposta pública:** só depois de a privada ser aceita.
 - **Botão:** o Instagram limita o rótulo a 20 caracteres. Por isso o padrão é "Liberar diagnóstico" (`comment_button_title`).
+
+O cadastro do diagnóstico exige WhatsApp e respostas canônicas às perguntas daquele caminho. E-mail continua opcional e preserva a espera de cinco minutos. A publicação e o comentário seguem em `comentario`; o n8n usa `form_name` para preencher `form_name_1`.
 
 ## Configuração (`social_selling_settings.config`)
 `comment_trigger_enabled` (false), `comment_keywords`, `comment_public_reply_enabled` (true), `comment_public_replies`,

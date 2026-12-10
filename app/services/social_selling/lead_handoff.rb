@@ -84,6 +84,15 @@ class SocialSelling::LeadHandoff
         next
       end
 
+      if SocialSelling::Diagnostic.active?(conversation)
+        missing = SocialSelling::Diagnostic.missing_fields(merged)
+        if missing.any?
+          reply = { ok: false, status: 'diagnostico_incompleto', campos: missing,
+                    instrucao: 'Complete as perguntas pendentes. Chame enviar_lead com todos os dados e os rótulos do roteiro.' }
+          next
+        end
+      end
+
       first = st['registered_at'].blank?
       st = st.merge('fields' => merged, 'last_call_at' => now.iso8601, 'watch' => true)
       st['registered_at'] ||= now.iso8601
@@ -242,7 +251,8 @@ class SocialSelling::LeadHandoff
   def sanitize(raw)
     raw = raw.to_unsafe_h if raw.respond_to?(:to_unsafe_h)
     raw = raw.to_h.stringify_keys
-    FIELDS.each_with_object({}) do |k, out|
+    allowed = SocialSelling::Diagnostic.active?(conversation) ? FIELDS : FIELDS - SocialSelling::Diagnostic::ANSWER_FIELDS
+    allowed.each_with_object({}) do |k, out|
       v = raw[k].to_s.strip
       next if v.blank? || %w[null none nil undefined -].include?(v.downcase)
 
@@ -263,7 +273,8 @@ class SocialSelling::LeadHandoff
 
   def username
     @username ||= begin
-      name = conversation.contact&.additional_attributes&.dig('social_instagram_user_name').presence
+      name = SocialSelling::Diagnostic.state(conversation)['username'].presence
+      name ||= conversation.contact&.additional_attributes&.dig('social_instagram_user_name').presence
       name ||= SocialSellingProspect.where(inbox_id: conversation.inbox_id, conversation_id: conversation.id).pick(:username)
       SocialSellingProspect.normalize(name) if name.present?
     end

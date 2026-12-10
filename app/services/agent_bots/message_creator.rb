@@ -18,7 +18,8 @@ class AgentBots::MessageCreator
 
     media = Array(media)
     local_images = []
-    if SocialSelling::Diagnostic.markup?(content)
+    if conversation.inbox.channel_type == 'Channel::Instagram' && SocialSelling::Diagnostic.active?(conversation) &&
+       SocialSelling::Diagnostic.markup?(content)
       # Diagnóstico pelo Direct: [opções: ...] vira botões de resposta rápida e [imagem: ...] vira anexo.
       parsed = SocialSelling::Diagnostic.parse(content)
       content = parsed[:text]

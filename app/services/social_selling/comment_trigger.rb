@@ -6,7 +6,7 @@
 # privada e idempotência por comentário (aqui, índice único inbox_id + comment_id).
 #
 # Caminho:
-#   1. Webhooks::InstagramEventsJob recebe entry.changes (field comments/live_comments) -> .ingest(entry): só caixas com
+#   1. Webhooks::InstagramEventsJob recebe entry.changes (field comments) -> .ingest(entry): só caixas com
 #      social_selling_settings.config['comment_trigger_enabled'] = true (DESLIGADO por padrão); casa a palavra
 #      (sem maiúscula/acento, palavra inteira: "vendas!!" vale, "vendedora" não) e grava SocialSellingCommentEvent.
 #   2. SocialSelling::CommentReplyJob -> #reply!: ignora a própria conta, contas excluídas, o mesmo perfil de novo,
@@ -17,7 +17,7 @@
 #      ver na sessão) e o toque (como entrada, que aciona o agente), e marca a conversa em modo diagnóstico
 #      (conversations.additional_attributes['social_diagnostico']). Daí em diante o agente conduz (SocialSelling::Diagnostic).
 class SocialSelling::CommentTrigger
-  COMMENT_FIELDS = %w[comments live_comments].freeze
+  COMMENT_FIELD = 'comments'.freeze
   PAYLOAD_PREFIX = 'ssdiag:'.freeze
   GRAPH = 'https://graph.instagram.com/v23.0'.freeze
   BRAND_WORDS = %w[store loja joias joia semijoias semijoia acessorios oficial moda boutique atelie studio shop
@@ -28,9 +28,9 @@ class SocialSelling::CommentTrigger
   def self.ingest(entry)
     entry = entry.to_h.with_indifferent_access
     events = Array(entry[:changes]).filter_map do |change|
-      next unless change.is_a?(Hash) && COMMENT_FIELDS.include?(change[:field].to_s)
+      next unless change.is_a?(Hash) && change[:field] == COMMENT_FIELD
 
-      new(entry[:id].to_s).ingest_comment(change[:value].to_h.with_indifferent_access)
+      new(entry[:id].to_s).ingest_comment(change[:value].to_h.with_indifferent_access, entry[:time])
     end
     events.last
   rescue StandardError => e
@@ -41,12 +41,12 @@ class SocialSelling::CommentTrigger
   def self.match?(text, keywords)
     normalized = normalize(text)
     Array(keywords).map { |k| normalize(k).strip }.compact_blank.any? do |k|
-      normalized.match?(/(?<![[:alnum:]])#{Regexp.escape(k)}(?![[:alnum:]])/)
+      normalized.match?(/(?<![[:alnum:]_])#{Regexp.escape(k)}(?![[:alnum:]_])/)
     end
   end
 
   def self.normalize(text)
-    I18n.transliterate(text.to_s.unicode_normalize(:nfc), replacement: ' ').downcase
+    text.to_s.unicode_normalize(:nfd).gsub(/\p{M}/, '').downcase
   end
 
   def self.postback_payload(messaging)
@@ -85,15 +85,19 @@ class SocialSelling::CommentTrigger
   end
 
   def enabled?
-    setting.present? && setting[:comment_trigger_enabled] == true
+    !amh_inbox? && setting.present? && setting[:comment_trigger_enabled] == true
   end
 
-  def ingest_comment(value)
+  def amh_inbox?
+    Instagram::AmhConnection.managed_account?(@instagram_id) || Instagram::AmhSafety.blocked_inbox?(inbox)
+  end
+
+  def ingest_comment(value, webhook_time)
     return unless enabled?
 
     from = value[:from].to_h.with_indifferent_access
     comment_id = value[:id].to_s
-    return if comment_id.blank? || from[:id].blank?
+    return if comment_id.blank? || from[:id].blank? || value[:is_spam] == true
     return if from[:id].to_s == @instagram_id # comentário/resposta da própria conta
     return unless self.class.match?(value[:text], setting[:comment_keywords])
 
@@ -104,7 +108,9 @@ class SocialSelling::CommentTrigger
       e.ad_id = value[:ad_id].to_s.presence
       e.parent_id = value[:parent_id].to_s.presence
       e.text = value[:text].to_s.first(2200)
-      e.commented_at = Time.current
+      seconds = Integer(value[:timestamp].presence || webhook_time, exception: false)
+      seconds /= 1000 if seconds && seconds >= 1_000_000_000_000
+      e.commented_at = seconds ? Time.at(seconds) : Time.current
     end
     SocialSelling::CommentReplyJob.perform_later(event.id) if event.status == 'recebido' && event.previously_new_record?
     event
@@ -119,7 +125,31 @@ class SocialSelling::CommentTrigger
   end
 
   def reply!(event)
-    claimed = false
+    return event unless setting
+
+    # Jobs distintos do mesmo perfil precisam enxergar a reserva anterior já confirmada no banco.
+    claimed = setting.with_lock do
+      claim(event)
+    end
+    return event unless claimed
+
+    result = send_private_reply(event)
+    event.with_lock do
+      case result[:state]
+      when 'accepted'
+        event.update!(status: event.started_at? ? 'iniciado' : 'enviado', reason: 'provider_accepted',
+                      private_reply_message_id: result[:message_id], private_reply_at: Time.current)
+      when 'failed'
+        event.update!(status: 'falhou', reason: result[:reason]) unless event.started_at?
+      else
+        event.update!(status: 'incerto', reason: result[:reason]) unless event.started_at?
+      end
+    end
+    public_reply!(event) if result[:state] == 'accepted'
+    event
+  end
+
+  def claim(event)
     event.with_lock do
       next unless event.status == 'recebido'
 
@@ -128,23 +158,9 @@ class SocialSelling::CommentTrigger
         event.update!(status: 'ignorado', reason: reason)
       else
         event.update!(status: 'enviando', reason: nil)
-        claimed = true
       end
+      reason.nil?
     end
-    return event unless claimed
-
-    result = send_private_reply(event)
-    case result[:state]
-    when 'accepted'
-      event.update!(status: 'enviado', reason: 'provider_accepted', private_reply_message_id: result[:message_id],
-                    private_reply_at: Time.current)
-      public_reply!(event)
-    when 'failed'
-      event.update!(status: 'falhou', reason: result[:reason])
-    else
-      event.update!(status: 'incerto', reason: result[:reason]) # não repete: pode ter chegado
-    end
-    event
   end
 
   def skip_reason(event)
@@ -162,16 +178,22 @@ class SocialSelling::CommentTrigger
   def existing_reason(event)
     prospect = event.username && SocialSellingProspect.find_by(inbox_id: inbox.id, username: event.username)
     return 'lead_enviado' if prospect&.status == 'ganho'
-    return 'conversa_existente' if prospect && %w[conversa_existente abordado respondeu verificando_envio].include?(prospect.status)
+    return 'conversa_existente' if prospect && (prospect.approached_at? ||
+                                               %w[conversa_existente abordado respondeu verificando_envio].include?(prospect.status))
     return 'conversa_existente' if event.username && SocialSellingDirectThread.exists?(inbox_id: inbox.id, username: event.username)
 
-    contact_inbox = inbox.contact_inboxes.find_by(source_id: event.igsid)
-    return unless contact_inbox
+    contact_ids = [
+      inbox.contact_inboxes.find_by(source_id: event.igsid)&.contact_id,
+      prospect&.contact_id,
+      (event.username && SocialSelling::Sender.find_contact(inbox, event.username)&.id)
+    ].compact
+    conversations = inbox.conversations.where(contact_id: contact_ids)
+    conversations = conversations.or(inbox.conversations.where(id: prospect.conversation_id)) if prospect&.conversation_id
+    return 'lead_enviado' if conversations.where("additional_attributes->'social_lead'->>'status' <> ''").exists?
 
-    conversations = Conversation.where(contact_inbox_id: contact_inbox.id)
-    return 'lead_enviado' if conversations.any? { |c| SocialSelling::LeadHandoff.state(c)['status'].present? }
-
-    'conversa_existente' if Message.where(conversation_id: conversations.select(:id), private: false).exists?
+    if Message.where(conversation_id: conversations.select(:id), private: false, message_type: %i[incoming outgoing]).exists?
+      'conversa_existente'
+    end
   end
 
   def private_reply_text(event)
@@ -239,6 +261,7 @@ class SocialSelling::CommentTrigger
     event = SocialSellingCommentEvent.find_by(id: payload.delete_prefix(PAYLOAD_PREFIX))
     return true unless event && channel.is_a?(Channel::Instagram) && event.inbox.channel == channel
     return true unless event.igsid == messaging.dig(:sender, :id).to_s
+    return true unless channel.instagram_id == messaging.dig(:recipient, :id).to_s
 
     new(channel.instagram_id).start!(event, messaging)
     true
@@ -248,18 +271,27 @@ class SocialSelling::CommentTrigger
   end
 
   def start!(event, messaging)
-    mid = messaging.dig(:postback, :mid).presence || messaging.dig(:message, :mid).presence || "ssdiag-tap-#{event.id}"
-    return if inbox.messages.exists?(source_id: mid)
+    return if amh_inbox?
 
-    record_invitation(event)
-    title = messaging.dig(:postback, :title).presence || messaging.dig(:message, :text).presence ||
-            setting[:comment_button_title]
-    ts = (messaging[:timestamp].presence || (Time.current.to_f * 1000).to_i)
-    incoming = { sender: { id: event.igsid }, recipient: { id: channel.instagram_id }, timestamp: ts,
-                 message: { mid: mid, text: title } }.with_indifferent_access
-    message = Instagram::MessageText.new(incoming, channel).perform
-    conversation = message.is_a?(Message) ? message.conversation : find_conversation(event)
-    mark_conversation!(event, conversation)
+    event.with_lock do
+      # O toque prova o recebimento mesmo se a resposta HTTP ficou incerta ou ainda está em trânsito.
+      next unless %w[enviando enviado incerto].include?(event.status) && event.private_reply_text.present?
+
+      mid = messaging.dig(:postback, :mid).presence || messaging.dig(:message, :mid).presence || "ssdiag-tap-#{event.id}"
+      record_invitation(event)
+      title = messaging.dig(:postback, :title).presence || messaging.dig(:message, :text).presence ||
+              setting&.[](:comment_button_title) || SocialSellingSetting::DEFAULTS['comment_button_title']
+      ts = messaging[:timestamp].presence || (Time.current.to_f * 1000).to_i
+      incoming = { sender: { id: event.igsid }, recipient: { id: channel.instagram_id }, timestamp: ts,
+                   message: { mid: mid, text: title } }.with_indifferent_access
+      message = Instagram::MessageText.new(incoming, channel).perform
+      message = inbox.messages.find_by(source_id: mid) unless message.is_a?(Message)
+      next unless message&.incoming?
+
+      conversation = message.conversation
+      SocialSelling::Diagnostic.start!(conversation, event)
+      event.update!(status: 'iniciado', started_at: Time.current, conversation_id: conversation.id)
+    end
   end
 
   # Grava o convite como mensagem de saída antes do toque, para o agente vê-lo na sessão. Se o eco da Meta já criou a
@@ -270,17 +302,7 @@ class SocialSelling::CommentTrigger
 
     ts = ((event.private_reply_at || Time.current).to_f * 1000).to_i
     echo = { sender: { id: channel.instagram_id }, recipient: { id: event.igsid }, timestamp: ts,
-             message: { mid: mid, text: event.private_reply_text.presence || private_reply_text(event), is_echo: true } }.with_indifferent_access
+             message: { mid: mid, text: event.private_reply_text, is_echo: true } }.with_indifferent_access
     Instagram::MessageText.new(echo, channel).perform
-  end
-
-  def find_conversation(event)
-    contact_inbox = inbox.contact_inboxes.find_by(source_id: event.igsid)
-    contact_inbox && Conversation.where(contact_inbox_id: contact_inbox.id).order(:created_at).last
-  end
-
-  def mark_conversation!(event, conversation)
-    event.update!(status: 'iniciado', started_at: event.started_at || Time.current, conversation_id: conversation&.id)
-    SocialSelling::Diagnostic.start!(conversation, event) if conversation
   end
 end

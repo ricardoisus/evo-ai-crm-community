@@ -49,6 +49,13 @@ RSpec.describe SocialSelling::Diagnostic do
       expect(out[:images]).to eq(['apresentacao'])
     end
 
+    it 'limita quantidade de botões e tamanho no payload' do
+      labels = (1..16).map { |n| "#{n} #{'a' * 22}" }
+      parsed = described_class.parse("Pergunta?\n[opções: #{labels.join(' | ')}]")
+      expect(parsed[:quick_replies].size).to eq(13)
+      expect(described_class.quick_replies_param(labels).map { |button| button[:title].size }).to eq([20] * 13)
+    end
+
     it 'aceita "opcoes" sem acento e ignora texto sem marcação' do
       expect(described_class.parse("Pergunta?\n[opcoes: Sim, já trabalho | Quero começar]")[:quick_replies])
         .to eq(['Sim, já trabalho', 'Quero começar'])
@@ -57,7 +64,15 @@ RSpec.describe SocialSelling::Diagnostic do
   end
 
   describe 'mensagem do agente' do
+    it 'preserva texto com marcação fora do diagnóstico' do
+      text = "Pergunta?\n[opções: Sim | Não]"
+      msg = AgentBots::MessageCreator.new(bot).create_bot_reply(text, conversation)
+      expect(msg.content).to eq(text)
+      expect(msg.content_attributes['quick_replies']).to be_nil
+    end
+
     it 'vira mensagem com botões de resposta rápida e imagem anexada; o Instagram recebe quick_replies' do
+      described_class.start!(conversation, event)
       msg = AgentBots::MessageCreator.new(bot).create_bot_reply(
         "A Incon é especializada em trazer novas revendedoras.\n[imagem: apresentacao]", conversation
       )
@@ -73,7 +88,7 @@ RSpec.describe SocialSelling::Diagnostic do
 
       bodies = []
       stub_request(:post, %r{graph\.instagram\.com/.*/messages}).to_return do |req|
-        bodies << Rack::Utils.parse_nested_query(req.body)
+        bodies << JSON.parse(req.body)
         { status: 200, body: { message_id: 'm1' }.to_json, headers: { 'Content-Type' => 'application/json' } }
       end
       Instagram::SendOnInstagramService.new(message: q).perform
@@ -117,6 +132,28 @@ RSpec.describe SocialSelling::Diagnostic do
       )
       expect(body['comentario']).to include('texto' => 'Vendas', 'publicacao_id' => '1802', 'anuncio_id' => '120')
       expect(body['nota']).to start_with('Origem: Comentário "Vendas" no Instagram (@ana.souza)')
+    end
+
+    it 'bloqueia envio sem WhatsApp e respostas canônicas, mesmo com e-mail' do
+      described_class.start!(conversation, event)
+      handoff = SocialSelling::LeadHandoff.new(conversation, bot)
+      result = handoff.register!('email' => 'ana@ex.com', 'marca' => 'Marca de semijoias', 'posicao' => 'inventado')
+      expect(result).to include(ok: false, status: 'diagnostico_incompleto')
+      expect(result[:campos]).to contain_exactly('nome', 'whatsapp', 'posicao', 'consignacao', 'estoque')
+      expect(SocialSelling::LeadHandoff.state(conversation.reload)).to be_empty
+      expect(bodies).to be_empty
+    end
+
+    it 'usa o perfil do comentário para ativar teste mesmo sem username no contato' do
+      described_class.start!(conversation, event)
+      contact.update!(additional_attributes: {})
+      setting.update!(config: setting.config.merge('lead_test_usernames' => ['ana.souza']))
+      SocialSelling::LeadHandoff.new(conversation.reload, bot)
+                                .register!('nome' => 'Ana', 'whatsapp' => '11987654321', 'email' => 'ana@ex.com',
+                                           'marca' => 'Marca de semijoias', 'posicao' => 'Dono(a) ou sócio(a)',
+                                           'consignacao' => 'Quero começar', 'estoque' => 'Até R$15 mil')
+      perform_enqueued_jobs(only: SocialSelling::LeadJob)
+      expect(bodies.last).to include('teste' => true, 'instagram' => '@ana.souza')
     end
 
     it 'lingerie: segmento e capacidade de captação no lugar do estoque' do

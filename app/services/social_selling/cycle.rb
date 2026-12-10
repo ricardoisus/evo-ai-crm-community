@@ -411,10 +411,7 @@ class SocialSelling::Cycle
 
   # Reserva + estado recuperável numa só atualização, ANTES do POST /messages (ver o cabeçalho).
   def reserve_for_browser(prospect)
-    now = Time.current
-    SocialSellingProspect.where(id: prospect.id, approached_at: nil)
-                         .update_all(approached_at: now, status: 'verificando_envio', opening_channel: 'navegador',
-                                     error_code: nil, updated_at: now) == 1
+    reserve(prospect, status: 'verificando_envio', opening_channel: 'navegador', error_code: nil)
   end
 
   def excluded?(prospect)
@@ -462,8 +459,14 @@ class SocialSelling::Cycle
     result('abertura_agendada', "Abertura pelo navegador agendada para @#{prospect.username}", prospect)
   end
 
-  def reserve(prospect)
-    SocialSellingProspect.where(id: prospect.id, approached_at: nil).update_all(approached_at: Time.current) == 1
+  def reserve(prospect, **attributes)
+    setting.with_lock do
+      next false if SocialSelling::ExistingConversation.diagnostic_invitation?(setting, prospect, include_in_flight: true)
+
+      now = Time.current
+      SocialSellingProspect.where(id: prospect.id, approached_at: nil)
+                           .update_all(approached_at: now, updated_at: now, **attributes) == 1
+    end
   end
 
   # Nada saiu: desfaz a reserva para a abertura poder ser tentada de novo.

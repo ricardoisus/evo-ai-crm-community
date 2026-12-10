@@ -61,6 +61,8 @@ RSpec.describe SocialSelling::CommentTrigger do
       expect(described_class.match?('quero saber de VENDAS por favor', %w[venda vendas])).to be true
       expect(described_class.match?('vendedora', %w[venda vendas])).to be false
       expect(described_class.match?('revendas', %w[venda vendas])).to be false
+      expect(described_class.match?('vendas股', %w[venda vendas])).to be false
+      expect(described_class.match?('vendas_novas', %w[venda vendas])).to be false
       expect(described_class.match?('😂😂', %w[venda vendas])).to be false
     end
   end
@@ -101,9 +103,20 @@ RSpec.describe SocialSelling::CommentTrigger do
       end
     end
 
+    it 'ignora o comentário sem assinatura validada no webhook' do
+      Webhooks::InstagramEventsJob.perform_now([comment.with_indifferent_access])
+      expect(SocialSellingCommentEvent.count).to eq(0)
+    end
+
+    it 'não assume o escopo AMH mesmo com a configuração ligada' do
+      allow(Instagram::AmhSafety).to receive(:blocked_inbox?).with(box).and_return(true)
+      expect(described_class.ingest(comment)).to be_nil
+      expect(SocialSellingCommentEvent.count).to eq(0)
+    end
+
     it 'vem do Webhooks::InstagramEventsJob (entry.changes)' do
       box
-      Webhooks::InstagramEventsJob.perform_now([comment.with_indifferent_access])
+      Webhooks::InstagramEventsJob.perform_now([comment.with_indifferent_access], verified_meta: true)
       expect(SocialSellingCommentEvent.count).to eq(1)
     end
   end
@@ -167,10 +180,26 @@ RSpec.describe SocialSelling::CommentTrigger do
       expect(sent).to be_empty
     end
 
-    it 'comentário com mais de 7 dias fica de fora (a Meta recusa a resposta privada)' do
-      event.update!(commented_at: 8.days.ago)
+    it 'ignora lead associado pelo perfil do contato, mesmo com outro id do Instagram' do
+      contact = Contact.create!(name: 'Ana', additional_attributes: { 'social_instagram_user_name' => 'ana.souza' })
+      ci = ContactInbox.create!(inbox: box, contact: contact, source_id: 'outro-id')
+      Conversation.create!(inbox: box, contact: contact, contact_inbox: ci,
+                           additional_attributes: { 'social_lead' => { 'status' => 'enviado' } })
       described_class.reply!(event.id)
-      expect(event.reload).to have_attributes(status: 'ignorado', reason: 'fora_do_prazo')
+      expect(event.reload.reason).to eq('lead_enviado')
+      expect(sent).to be_empty
+    end
+
+    it 'impede a abertura do Social Selling após o convite' do
+      prospect = SocialSellingProspect.create!(inbox: box, username: 'ana.souza', status: 'triado', origin: 'novo_seguidor')
+      described_class.reply!(event.id)
+      expect(SocialSelling::ExistingConversation.source(setting, prospect)).to eq(:diagnostic)
+    end
+
+    it 'comentário com mais de 7 dias fica de fora (a Meta recusa a resposta privada)' do
+      old_event = described_class.ingest(comment.merge('time' => 8.days.ago.to_i))
+      described_class.reply!(old_event.id)
+      expect(old_event.reload).to have_attributes(status: 'ignorado', reason: 'fora_do_prazo')
     end
 
     context 'quando a Meta responde 500' do
@@ -207,7 +236,8 @@ RSpec.describe SocialSelling::CommentTrigger do
     end
 
     it 'grava convite e toque na conversa e liga o modo diagnóstico' do
-      Webhooks::InstagramEventsJob.perform_now([{ 'id' => CT_IG, 'time' => Time.current.to_i, 'messaging' => [postback] }.with_indifferent_access])
+      entry = { 'id' => CT_IG, 'time' => Time.current.to_i, 'messaging' => [postback] }.with_indifferent_access
+      Webhooks::InstagramEventsJob.perform_now([entry], verified_meta: true)
       conv = Conversation.last
       expect(conv.messages.where(message_type: :outgoing).pluck(:content).first).to start_with('Oi, Ana! Vi seu comentário')
       expect(conv.messages.where(message_type: :outgoing).pick(:source_id)).to eq('mid-1')
@@ -216,8 +246,14 @@ RSpec.describe SocialSelling::CommentTrigger do
       expect(event.reload).to have_attributes(status: 'iniciado', conversation_id: conv.id)
       expect(sent.size).to eq(1) # o convite gravado não é reenviado
 
-      described_class.postback(postback.with_indifferent_access, channel)
+      described_class.postback(postback(mid: 'pb-2').with_indifferent_access, channel)
       expect(conv.messages.where(message_type: :incoming).count).to eq(1)
+    end
+
+    it 'ignora toque sem convite enviado' do
+      event.update!(status: 'falhou')
+      described_class.postback(postback.with_indifferent_access, channel)
+      expect(Conversation.count).to eq(0)
     end
 
     it 'ignora toque de outra pessoa com o mesmo payload' do
