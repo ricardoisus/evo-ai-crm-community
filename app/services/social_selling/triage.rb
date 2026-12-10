@@ -1,7 +1,22 @@
 # Triagem do perfil ANTES da primeira mensagem (porta do perfil_triagem.py, 09/12/2026).
-# Dados: Graph API (business_discovery) e/ou a descrição manual do perfil feita na tela (profile_notes).
+# Dados: Graph API (business_discovery) primeiro; se ela recusar (perfil pessoal/privado), o perfil lido pelo navegador
+# do homelab (instagram-gateway, no máximo 1 leitura por minuto por caixa); e/ou a descrição manual feita na tela.
+# Sem vez no navegador (vaga do minuto ocupada, homelab fora, sessão bloqueada) -> Deferred: o perfil continua
+# pendente_triagem e tenta de novo depois, em vez de virar "sem dados" e ir para Perdido.
 # Decisão: 1 chamada de modelo com saída estruturada; depois as regras fixas de SocialSelling::Decision.
 class SocialSelling::Triage
+  # A triagem precisa do navegador e ele não pode ser usado agora. graph_error evita repetir a Graph API.
+  class Deferred < StandardError
+    attr_reader :graph_error
+
+    def initialize(reason, graph_error = nil)
+      @graph_error = graph_error
+      super(reason)
+    end
+  end
+
+  GATEWAY_SLOT = 'gateway_profile_until'.freeze
+  GATEWAY_EVERY = 60 # segundos entre leituras de perfil pelo navegador
   CLASSES = %w[vende_com_revendedoras vende_sem_revenda nao_vende inconclusivo].freeze
   SINAIS_REVENDA = %w[revendedora revendedor consultora consignado consignação consignacao cadastre-se representante
                       atacado catálogo catalogo maleta mostruário mostruario].freeze
@@ -55,8 +70,10 @@ class SocialSelling::Triage
   def call(prospect)
     notes = prospect.profile_notes.to_s.strip
     simulation = prospect.origin == 'teste'
-    profile = simulation ? { 'erro' => 'simulacao' } : @fetcher.fetch(prospect.username)
+    profile = simulation ? { 'erro' => 'simulacao' } : read_profile(prospect)
+    via_browser = profile.delete('_via') == 'navegador'
     fonte = if simulation then notes.present? ? 'simulacao' : 'sem_dados'
+            elsif profile['erro'].nil? && via_browser then notes.present? ? 'navegador+descricao' : 'navegador'
             elsif profile['erro'].nil? then notes.present? ? 'graph+descricao' : 'business_discovery'
             elsif notes.present? then 'descricao_manual'
             else
@@ -80,9 +97,34 @@ class SocialSelling::Triage
 
   private
 
+  # business_discovery primeiro; senão o navegador (se configurado). Retorna o perfil ou { 'erro' => ... }.
+  def read_profile(prospect)
+    pending = prospect.dossier.is_a?(Hash) && prospect.dossier['pendente_navegador']
+    graph = pending ? { 'erro' => prospect.dossier['erro_graph'].presence || 'graph_recusou' } : @fetcher.fetch(prospect.username)
+    return graph if graph['erro'].nil?
+
+    gateway = SocialSelling::Gateway.new(@setting)
+    return graph unless gateway.configured?
+    raise Deferred.new('navegador_pausado', graph['erro']) if @setting.browser_paused?
+    raise Deferred.new('aguardando_vez_do_navegador', graph['erro']) unless @setting.claim_slot!(GATEWAY_SLOT, GATEWAY_EVERY)
+
+    begin
+      gateway.profile(prospect.username).except('read_at').merge('_via' => 'navegador', 'erro' => nil).compact
+    rescue SocialSelling::Gateway::NotFound
+      { 'erro' => 'perfil_nao_encontrado' }
+    rescue SocialSelling::Gateway::Blocked => e
+      SocialSelling::Browser.block!(@setting, e.motivo)
+      raise Deferred.new("navegador_bloqueado_#{e.motivo}", graph['erro'])
+    rescue SocialSelling::Gateway::Error => e
+      # homelab fora, ocupado, token errado...: nunca transformar em "sem dados" (iria para Perdido)
+      raise Deferred.new("navegador_#{e.code}", graph['erro'])
+    end
+  end
+
   def base_dossier(profile, fonte)
     {
       'fonte' => fonte, 'erro_graph' => profile['erro'], 'bio' => profile['biography'].to_s.first(300),
+      'privado' => profile['is_private'],
       'nome_perfil' => profile['name'], 'seguidores' => profile['followers_count'],
       'site' => profile['website'], 'profile_picture_url' => profile['profile_picture_url'],
       'triado_em' => Time.current.iso8601
@@ -94,7 +136,9 @@ class SocialSelling::Triage
     unless profile['erro']
       captions = Array(profile.dig('media', 'data')).map { |m| m['caption'].to_s.tr("\n", ' ').first(400) }.compact_blank
       lines += ["nome: #{profile['name']}", "bio: #{profile['biography']}", "site: #{profile['website']}",
-                "seguidores: #{profile['followers_count']}", 'legendas recentes:'] + captions.map { |c| "- #{c}" }
+                "seguidores: #{profile['followers_count']}"]
+      lines << 'perfil fechado (privado): o grid não está visível; decida pelo nome, bio e foto' if profile['is_private']
+      lines += ['legendas recentes:'] + captions.map { |c| "- #{c}" }
     end
     lines << "Descrição do perfil feita pela equipe (fonte confiável, o que se vê no perfil): #{notes}" if notes.present?
     lines.join("\n")

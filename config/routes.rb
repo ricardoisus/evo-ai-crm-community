@@ -338,6 +338,11 @@ Rails.application.routes.draw do
         post 'prospects/:id/skip', action: :skip
         post 'prospects/:id/send_now', action: :send_now
         post 'prospects/:id/mark_sent', action: :mark_sent
+        post 'prospects/:id/check_opening', action: :check_opening
+        get :lost
+        get :connection
+        post 'connection/confirm', action: :confirm_connection
+        post 'followers/sync', action: :sync_followers
       end
 
       get 'whatsapp_tracking/inboxes', to: 'whatsapp_tracking#inboxes'

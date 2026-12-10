@@ -5,6 +5,6 @@ class SyncDispatcher < BaseDispatcher
   end
 
   def listeners
-    [ActionCableListener.instance, AgentBotListener.instance, ContactCompanyListener.instance]
+    [ActionCableListener.instance, SocialSellingListener.instance, AgentBotListener.instance, ContactCompanyListener.instance]
   end
 end

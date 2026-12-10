@@ -6,7 +6,7 @@ class SocialSellingSetting < ApplicationRecord
     'auto_approach' => true,
     'hours_start' => 8,
     'hours_end' => 21,
-    'max_openings_per_day' => 15,
+    'max_openings_per_day' => 30, # 15 -> 30 em 10/12/2026 (Ricardo), junto da abertura pelo navegador
     'max_followups_per_day' => 30,
     'followup_after_hours' => 18,
     'max_followups' => 3,
@@ -18,6 +18,13 @@ class SocialSellingSetting < ApplicationRecord
     'stage_ids' => {},
     'notify_user_ids' => [],
     'sender_user_id' => nil,
+    # Seguidores e navegador do homelab (instagram-gateway). Token só em env SOCIAL_SELLING_GATEWAY_TOKEN.
+    'gateway_url' => nil,
+    'follower_sync_enabled' => false,
+    'follower_sync_minutes' => 10,
+    'follower_full_read_hours' => 6,
+    'exclude_usernames' => [],
+    'browser_openings_per_day' => 30,
     'followup_messages' => {
       '1' => "Retomando por aqui{nome}.\n\nEu pergunto porque a Incon ajuda marcas a atrair e ativar revendedoras em consignação.\n\n" \
              'Hoje você trabalha com revendedoras?',
@@ -29,7 +36,9 @@ class SocialSellingSetting < ApplicationRecord
   }.freeze
   EDITABLE = %w[auto_approach hours_start hours_end max_openings_per_day max_followups_per_day followup_after_hours
                 max_followups opening_interval_min followup_interval_min followup_messages ig_business_id model
-                pipeline_id stage_ids notify_user_ids].freeze
+                pipeline_id stage_ids notify_user_ids gateway_url follower_sync_enabled follower_sync_minutes
+                follower_full_read_hours exclude_usernames browser_openings_per_day].freeze
+  COUNTER_KEYS = %w[day openings followups browser_openings consecutive_errors].freeze
 
   belongs_to :inbox
 
@@ -67,9 +76,14 @@ class SocialSellingSetting < ApplicationRecord
     Time.current.in_time_zone(zone).to_date.iso8601
   end
 
+  # Contadores do dia (aberturas, follow-ups, aberturas pelo navegador). Os demais blocos de `state`
+  # (follower_sync, browser, travas) são gravados por chave, sem sobrescrever o resto (jobs paralelos).
   def counters
     s = state || {}
-    s['day'] == today_key ? s : { 'day' => today_key, 'openings' => 0, 'followups' => 0, 'consecutive_errors' => s['consecutive_errors'].to_i }
+    return s.slice(*COUNTER_KEYS) if s['day'] == today_key
+
+    { 'day' => today_key, 'openings' => 0, 'followups' => 0, 'browser_openings' => 0,
+      'consecutive_errors' => s['consecutive_errors'].to_i }
   end
 
   def bump!(kind, ok)
@@ -80,8 +94,51 @@ class SocialSellingSetting < ApplicationRecord
     else
       c['consecutive_errors'] = c['consecutive_errors'].to_i + 1
     end
-    update_columns(state: c, updated_at: Time.current)
+    self.class.where(id: id).update_all(["state = COALESCE(state, '{}'::jsonb) || ?::jsonb, updated_at = ?", c.to_json, Time.current])
+    reload_state
     c
+  end
+
+  # Grava um bloco de `state` (ex.: follower_sync, browser) sem tocar nos outros.
+  def write_state!(key, value)
+    self.class.where(id: id).update_all(["state = jsonb_set(COALESCE(state, '{}'::jsonb), ?::text[], ?::jsonb, true)",
+                                         "{#{key}}", value.to_json])
+    reload_state
+    value
+  end
+
+  def state_for(key)
+    (state || {})[key.to_s] || {}
+  end
+
+  # Trava atômica por tempo em `state[key]` (ISO8601). true = esta chamada ficou com a vaga até now + seconds.
+  # Usada para 1 leitura de perfil pelo navegador por minuto e para não sobrepor leituras de seguidores.
+  def claim_slot!(key, seconds)
+    now = Time.current
+    claimed = self.class.where(id: id)
+                  .where('state->>? IS NULL OR (state->>?)::timestamptz < ?', key.to_s, key.to_s, now)
+                  .update_all(["state = jsonb_set(COALESCE(state, '{}'::jsonb), ?::text[], to_jsonb(?::text), true)",
+                               "{#{key}}", (now + seconds).iso8601(3)]) == 1
+    reload_state
+    claimed
+  end
+
+  def release_slot!(key)
+    self.class.where(id: id).update_all(["state = COALESCE(state, '{}'::jsonb) - ?", key.to_s])
+    reload_state
+  end
+
+  # ---------- navegador do homelab ----------
+  def browser_paused?
+    state_for('browser')['paused'] == true
+  end
+
+  def browser_openings_left
+    cfg['browser_openings_per_day'].to_i - counters['browser_openings'].to_i
+  end
+
+  def excluded_usernames
+    Array(cfg['exclude_usernames']).map { |u| SocialSellingProspect.normalize(u) }.compact_blank
   end
 
   def random_interval(kind)
@@ -108,6 +165,16 @@ class SocialSellingSetting < ApplicationRecord
     update_columns(running_until: nil)
   end
 
+  # Envio pelo navegador leva até 3 min: estende o lease do passo em curso para outro não começar no meio.
+  def extend_lease!(seconds)
+    update_columns(running_until: Time.current + seconds)
+  end
+
+  def reload_state
+    self.state = self.class.where(id: id).pick(:state) || {}
+    clear_attribute_change(:state)
+  end
+
   private
 
   def validate_config
@@ -117,6 +184,11 @@ class SocialSellingSetting < ApplicationRecord
     errors.add(:config, 'limites inválidos') unless c['max_openings_per_day'].to_i.between?(0, 200) &&
                                                     c['max_followups_per_day'].to_i.between?(0, 400) &&
                                                     c['max_followups'].to_i.between?(0, 3)
+    errors.add(:config, 'limite de aberturas pelo navegador inválido') unless c['browser_openings_per_day'].to_i.between?(0, 60)
+    errors.add(:config, 'intervalo da leitura de seguidores inválido') unless c['follower_sync_minutes'].to_i.between?(5, 1440)
+    errors.add(:config, 'intervalo da leitura completa inválido') unless c['follower_full_read_hours'].to_f.between?(1, 168)
+    errors.add(:config, 'endereço do gateway inválido') if c['gateway_url'].present? && !c['gateway_url'].to_s.match?(%r{\Ahttps?://[^\s/]+}i)
+    errors.add(:config, 'contas excluídas inválidas') unless c['exclude_usernames'].is_a?(Array) && c['exclude_usernames'].size <= 100
     errors.add(:config, 'espera do follow-up inválida') unless c['followup_after_hours'].to_f.between?(1, 23)
     %w[opening_interval_min followup_interval_min].each do |k|
       a, b = Array(c[k]).map(&:to_f)

@@ -138,3 +138,9 @@ social_selling_cycle_job:
   class: 'SocialSelling::CycleJob'
   queue: scheduled_jobs
   description: 'Instagram Social Selling: sync replies, triage profiles, send one opening or follow-up per step'
+
+social_selling_follower_sync_job:
+  cron: '* * * * *'
+  class: 'SocialSelling::FollowerSyncJob'
+  queue: scheduled_jobs
+  description: 'Instagram Social Selling: count followers (Graph API) and read the full list from the homelab gateway when it changes'

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'rails_helper'
+require 'webmock/rspec'
+WebMock.disable_net_connect!(allow_localhost: true)
 
 RSpec.describe Api::V1::SocialSellingController, type: :controller do
   let(:user) { User.create!(email: "ss-#{SecureRandom.hex(3)}@example.com", name: 'Ricardo') }
@@ -107,5 +109,102 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
     api_box = Inbox.create!(name: 'api', channel: Channel::Api.create!, enable_auto_assignment: false)
     get :show, params: { inbox_id: api_box.id }, as: :json
     expect(response).to have_http_status(:not_found)
+  end
+
+  describe 'seguidores e navegador do homelab (fase 2)' do
+    include ActiveJob::TestHelper
+
+    let(:gw) { 'https://ig-gateway.test' }
+
+    before do
+      ActiveJob::Base.queue_adapter = :test
+      allow(SocialSelling::Gateway).to receive(:token).and_return('segredo')
+    end
+
+    after { WebMock.reset! }
+
+    it 'salva a configuração nova e mostra a conexão sem expor o token' do
+      patch :update, params: { inbox_id: inbox.id, settings: { gateway_url: "#{gw}/", follower_sync_enabled: true, follower_sync_minutes: 15,
+                                                               follower_full_read_hours: 8, browser_openings_per_day: 25,
+                                                               exclude_usernames: "@incon.assessoria, Incon.Oficial" } }, as: :json
+      expect(response).to have_http_status(:ok)
+      s = SocialSellingSetting.find_by(inbox_id: inbox.id)
+      expect(s.cfg).to include('gateway_url' => gw, 'follower_sync_enabled' => true, 'follower_sync_minutes' => 15,
+                               'follower_full_read_hours' => 8.0, 'browser_openings_per_day' => 25,
+                               'exclude_usernames' => %w[incon.assessoria incon.oficial], 'max_openings_per_day' => 30)
+      data = response.parsed_body['data']
+      expect(data['settings']).to include('gateway_url' => gw, 'browser_openings_per_day' => 25)
+      expect(data['connection']['gateway']).to eq('configured' => true, 'url' => gw, 'token_set' => true)
+      expect(response.body).not_to include('segredo')
+
+      patch :update, params: { inbox_id: inbox.id, settings: { browser_openings_per_day: 500 } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+
+    it 'consulta a conexão, confirma a sessão e pede leitura de seguidores' do
+      SocialSellingSetting.create!(inbox: inbox, config: { 'gateway_url' => gw })
+      stub_request(:get, "#{gw}/status").to_return(status: 200, body: { session: 'bloqueada', motivo: 'checkpoint', account: 'incon.vendas' }.to_json)
+      get :connection, params: { inbox_id: inbox.id }, as: :json
+      browser = response.parsed_body.dig('data', 'browser')
+      expect(browser).to include('paused' => true, 'motivo' => 'checkpoint', 'session' => 'bloqueada', 'reachable' => true)
+      expect(browser['motivo_text']).to include('confirme que é você')
+
+      stub_request(:post, "#{gw}/session/confirm").to_return(status: 200, body: { session: 'ok', account: 'incon.vendas' }.to_json)
+      post :confirm_connection, params: { inbox_id: inbox.id }, as: :json
+      expect(response.parsed_body.dig('data', 'browser')).to include('paused' => false, 'session' => 'ok')
+
+      expect { post :sync_followers, params: { inbox_id: inbox.id }, as: :json }
+        .to have_enqueued_job(SocialSelling::FollowerSyncJob).with(inbox.id, true)
+      expect(response).to have_http_status(:accepted)
+    end
+
+    it 'sem gateway configurado, "ler seguidores agora" responde 409' do
+      post :sync_followers, params: { inbox_id: inbox.id }, as: :json
+      expect(response).to have_http_status(:conflict)
+    end
+
+    it 'filtra por origem e situação, lista perdidos com motivo e data e "abordar mesmo assim" reabre' do
+      setting = SocialSellingSetting.create!(inbox: inbox, config: {})
+      base = { inbox_id: inbox.id }
+      SocialSellingProspect.create!(base.merge(username: 'novo1', origin: 'novo_seguidor'))
+      SocialSellingProspect.create!(base.merge(username: 'antigo1', origin: 'seguidor_existente', status: 'triado'))
+      lost = SocialSellingProspect.create!(base.merge(username: 'agencia', origin: 'seguidor_existente', status: 'nao_abordar',
+                                                      decision: 'nao_abordar', dossier: { 'fonte' => 'navegador' },
+                                                      lost_reason: 'Fora do perfil: agência', lost_at: 1.hour.ago))
+
+      get :prospects, params: { inbox_id: inbox.id, origin: 'seguidor_existente', situation: 'fila' }, as: :json
+      expect(response.parsed_body['data'].map { |p| p['username'] }).to eq(['antigo1'])
+      expect(response.parsed_body['data'].first).to include('situation' => 'fila', 'origin' => 'seguidor_existente')
+
+      get :lost, params: { inbox_id: inbox.id }, as: :json
+      item = response.parsed_body['data'].sole
+      expect(item).to include('username' => 'agencia', 'lost_reason' => 'Fora do perfil: agência', 'situation' => 'perdidos')
+      expect(item['lost_at']).to be_present
+
+      allow_any_instance_of(SocialSelling::OpeningWriter).to receive(:call).and_return("Oi!\n\nHoje você trabalha com revendedoras?")
+      post :approve, params: { inbox_id: inbox.id, id: lost.id }, as: :json
+      expect(lost.reload).to have_attributes(status: 'triado', lost_at: nil, lost_reason: nil, force_approach: true)
+
+      get :show, params: { inbox_id: inbox.id }, as: :json
+      stats = response.parsed_body.dig('data', 'stats')
+      expect(stats['by_origin']).to include('seguidor_existente' => 2, 'novo_seguidor' => 1)
+      expect(stats['by_situation']).to include('fila' => 3, 'perdidos' => 0)
+      expect(setting).to be_present
+    end
+
+    it '"Enviar agora" sem janela e com navegador agenda o envio em segundo plano; envio incerto é conferido' do
+      SocialSellingSetting.create!(inbox: inbox, config: { 'gateway_url' => gw, 'hours_start' => 0, 'hours_end' => 24 })
+      p = SocialSellingProspect.create!(inbox_id: inbox.id, username: 'ana', status: 'triado', dossier: { 'decisao' => 'abordar' },
+                                        opening_message: "Oi!\n\nHoje você trabalha com revendedoras?")
+      expect { post :send_now, params: { inbox_id: inbox.id, id: p.id }, as: :json }.to have_enqueued_job(SocialSelling::OpenJob).with(p.id)
+      expect(response.parsed_body.dig('meta', 'result', 'action')).to eq('abertura_agendada')
+      expect(p.reload.approached_at).to be_nil
+
+      p.update!(status: 'abordado', approached_at: Time.current, opening_channel: 'navegador', opening_uncertain: true)
+      post :check_opening, params: { inbox_id: inbox.id, id: p.id, sent: false }, as: :json
+      expect(p.reload).to have_attributes(status: 'abordagem_manual', approached_at: nil, opening_uncertain: false)
+      post :check_opening, params: { inbox_id: inbox.id, id: p.id, sent: true }, as: :json
+      expect(response).to have_http_status(:conflict)
+    end
   end
 end

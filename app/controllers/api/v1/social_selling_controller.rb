@@ -8,7 +8,9 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
                         prospects: 'automation_rules.read', create_prospects: 'automation_rules.create', prospect: 'automation_rules.read',
                         update_prospect: 'automation_rules.update', retriage: 'automation_rules.update', approve: 'automation_rules.update',
                         skip: 'automation_rules.update', send_now: 'automation_rules.update', mark_sent: 'automation_rules.update',
-                        destroy_prospect: 'automation_rules.delete'
+                        destroy_prospect: 'automation_rules.delete', connection: 'automation_rules.read',
+                        confirm_connection: 'automation_rules.update', sync_followers: 'automation_rules.update',
+                        lost: 'automation_rules.read', check_opening: 'automation_rules.update'
                       })
 
   STATUS_ORDER = SocialSellingProspect::STATUSES
@@ -16,7 +18,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
 
   before_action :require_admin
   before_action :load_setting, except: :inboxes
-  before_action :load_prospect, only: %i[prospect update_prospect retriage approve skip send_now mark_sent destroy_prospect]
+  before_action :load_prospect, only: %i[prospect update_prospect retriage approve skip send_now mark_sent destroy_prospect check_opening]
 
   rescue_from ActiveRecord::RecordInvalid do |error|
     error_response(ApiErrorCodes::VALIDATION_ERROR, 'Dados inválidos', details: error.record.errors.full_messages,
@@ -39,9 +41,11 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
   def update
     attrs = params.require(:settings).permit(:enabled, :auto_approach, :hours_start, :hours_end, :max_openings_per_day,
                                              :max_followups_per_day, :followup_after_hours, :max_followups, :ig_business_id,
-                                             :model, :pipeline_id, opening_interval_min: [], followup_interval_min: [],
-                                                                   followup_messages: %w[1 2 3], stage_ids: SocialSelling::Pipeline::STAGES,
-                                                                   notify_user_ids: []).to_h
+                                             :model, :pipeline_id, :gateway_url, :follower_sync_enabled, :follower_sync_minutes,
+                                             :follower_full_read_hours, :browser_openings_per_day, :exclude_usernames,
+                                             opening_interval_min: [], followup_interval_min: [],
+                                             followup_messages: %w[1 2 3], stage_ids: SocialSelling::Pipeline::STAGES,
+                                             notify_user_ids: [], exclude_usernames: []).to_h
     enabled = attrs.delete('enabled')
     config = (@setting.config || {}).merge(cast_config(attrs))
     config['sender_user_id'] ||= Current.user&.id
@@ -72,6 +76,13 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
   def prospects
     scope = prospect_scope
     scope = scope.where(status: params[:status].to_s.split(',')) if params[:status].present?
+    scope = scope.where(origin: params[:origin].to_s.split(',')) if params[:origin].present?
+    scope = scope.where(opening_channel: params[:opening_channel].to_s.split(',')) if params[:opening_channel].present?
+    scope = scope.where(opening_uncertain: true) if ActiveModel::Type::Boolean.new.cast(params[:uncertain])
+    if params[:situation].present?
+      statuses = params[:situation].to_s.split(',').flat_map { |sit| SocialSellingProspect::SITUATIONS[sit] || [] }
+      scope = scope.where(status: statuses)
+    end
     if params[:q].present?
       q = "%#{ActiveRecord::Base.sanitize_sql_like(params[:q].to_s.downcase.delete_prefix('@'))}%"
       scope = scope.where('username ILIKE ? OR display_name ILIKE ?', q, q)
@@ -134,10 +145,11 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
     @prospect.force_approach = true
     @prospect.decision = 'abordar'
     @prospect.decision_reason = "Aprovado manualmente por #{Current.user&.name || 'usuário'}"
-    @prospect.status = @prospect.dossier.present? ? 'triado' : 'pendente_triagem'
-    if @prospect.dossier.present? && @prospect.opening_message.blank?
-      @prospect.opening_message = SocialSelling::OpeningWriter.new(@setting).call(@prospect)
-    end
+    triaged = @prospect.dossier.present? && !@prospect.dossier['pendente_navegador']
+    @prospect.status = triaged ? 'triado' : 'pendente_triagem'
+    @prospect.clear_lost
+    SocialSelling::Pipeline.reopen(@setting, @prospect) # "Abordar mesmo assim" tira o card de Perdido
+    @prospect.opening_message = SocialSelling::OpeningWriter.new(@setting).call(@prospect) if triaged && @prospect.opening_message.blank?
     @prospect.add_event('aprovado', @prospect.decision_reason)
     @prospect.save!
     success_response(data: prospect_data(@prospect))
@@ -160,7 +172,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
     cycle.triage!(@prospect) if @prospect.dossier.blank?
     @prospect.reload
     @prospect.update!(force_approach: true, status: 'triado') if @prospect.status == 'nao_abordar'
-    result = cycle.open!(@prospect, manual: true)
+    result = cycle.open!(@prospect, manual: true, browser_async: true)
     success_response(data: prospect_data(@prospect.reload), meta: { result: result })
   end
 
@@ -168,7 +180,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
     return conflict('Já abordado') if @prospect.approached_at.present?
 
     now = Time.current
-    @prospect.assign_attributes(status: 'abordado', approached_at: now, last_outgoing_at: now)
+    @prospect.assign_attributes(status: 'abordado', approached_at: now, last_outgoing_at: now, opening_channel: 'manual')
     @prospect.add_event('abertura', "Abertura enviada à mão por #{Current.user&.name || 'usuário'}")
     @prospect.save!
     success_response(data: prospect_data(@prospect))
@@ -177,6 +189,54 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
   def destroy_prospect
     @prospect.destroy!
     head :no_content
+  end
+
+  # Envio incerto pelo navegador conferido no Instagram: sent=true confirma; sent=false = não saiu (vai para envio
+  # manual com a mensagem pronta; nunca volta sozinho para o navegador, para não arriscar mensagem dupla).
+  def check_opening
+    return conflict('Nada a conferir') unless @prospect.opening_uncertain
+
+    sent = ActiveModel::Type::Boolean.new.cast(params[:sent])
+    @prospect.opening_uncertain = false
+    if sent
+      @prospect.add_event('conferido', "Abertura conferida no Instagram por #{Current.user&.name || 'usuário'}: saiu")
+    else
+      @prospect.assign_attributes(status: 'abordagem_manual', approached_at: nil, last_outgoing_at: nil, opening_channel: nil)
+      @prospect.add_event('conferido', "Abertura conferida por #{Current.user&.name || 'usuário'}: não saiu; enviar à mão")
+    end
+    @prospect.save!
+    success_response(data: prospect_data(@prospect))
+  end
+
+  # Estado da conexão com o navegador do homelab (consulta o GET /status do gateway) e da leitura de seguidores.
+  def connection
+    SocialSelling::Browser.check!(@setting.reload, force: true)
+    success_response(data: connection_data(@setting.reload))
+  end
+
+  # "Já resolvi, retomar": POST /session/confirm no gateway; sessão ok -> aberturas pelo navegador voltam.
+  def confirm_connection
+    SocialSelling::Browser.check!(@setting.reload, confirm: true)
+    success_response(data: connection_data(@setting.reload))
+  end
+
+  # "Ler seguidores agora": leitura completa em segundo plano (leva ~30 s no navegador).
+  def sync_followers
+    return conflict('Configure o endereço do navegador (gateway_url) e o token no servidor') unless SocialSelling::Gateway.configured?(@setting)
+
+    SocialSelling::FollowerSyncJob.perform_later(@setting.inbox_id, true)
+    success_response(data: connection_data(@setting), status: :accepted)
+  end
+
+  # Aba Perdidos: fora do ICP ou perdido depois, com motivo e data (mais recentes primeiro).
+  def lost
+    scope = prospect_scope.where(status: SocialSellingProspect::SITUATIONS['perdidos'])
+    scope = scope.where(origin: params[:origin].to_s.split(',')) if params[:origin].present?
+    page = [params[:page].to_i, 1].max
+    per_page = params[:per_page].present? ? params[:per_page].to_i.clamp(1, 100) : 50
+    total = scope.count
+    items = scope.order(Arel.sql('COALESCE(lost_at, updated_at) DESC')).offset((page - 1) * per_page).limit(per_page).includes(:conversation)
+    success_response(data: items.map { |p| prospect_data(p, events: false) }, meta: { total: total, page: page, per_page: per_page })
   end
 
   private
@@ -205,12 +265,16 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
   end
 
   def cast_config(attrs)
-    ints = %w[hours_start hours_end max_openings_per_day max_followups_per_day max_followups]
+    ints = %w[hours_start hours_end max_openings_per_day max_followups_per_day max_followups follower_sync_minutes
+              browser_openings_per_day]
     attrs.each_with_object({}) do |(k, v), out|
       out[k] = if ints.include?(k) then v.to_i
-               elsif k == 'followup_after_hours' then v.to_f
+               elsif %w[followup_after_hours follower_full_read_hours].include?(k) then v.to_f
                elsif k.end_with?('_interval_min') then Array(v).map(&:to_f).first(2)
-               elsif k == 'auto_approach' then ActiveModel::Type::Boolean.new.cast(v)
+               elsif %w[auto_approach follower_sync_enabled].include?(k) then ActiveModel::Type::Boolean.new.cast(v)
+               elsif k == 'gateway_url' then v.to_s.strip.chomp('/').presence
+               elsif k == 'exclude_usernames'
+                 (v.is_a?(Array) ? v : v.to_s.split(/[\s,;]+/)).map { |u| SocialSellingProspect.normalize(u) }.compact_blank.uniq
                elsif k == 'followup_messages' then v.to_h.transform_values { |t| t.to_s.strip }
                else
                  v
@@ -221,6 +285,8 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
   def overview
     cfg = @setting.cfg
     counts = prospect_scope.group(:status).count
+    by_origin = prospect_scope.group(:origin).count
+    by_channel = prospect_scope.where.not(opening_channel: nil).group(:opening_channel).count
     approached = prospect_scope.where.not(approached_at: nil)
     total_approached = approached.count
     replied = approached.where(status: %w[respondeu ganho perdido ia_desativada]).where.not(last_incoming_at: nil)
@@ -242,15 +308,51 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
         last_run_at: @setting.last_run_at&.iso8601,
         last_run_result: @setting.last_run_result
       },
+      connection: connection_data(@setting),
       stats: {
         today: { openings: counters['openings'].to_i, followups: counters['followups'].to_i,
+                 browser_openings: counters['browser_openings'].to_i, limit_browser_openings: cfg['browser_openings_per_day'],
                  limit_openings: cfg['max_openings_per_day'], limit_followups: cfg['max_followups_per_day'],
                  consecutive_errors: counters['consecutive_errors'].to_i },
         by_status: STATUS_ORDER.index_with { |s| counts[s].to_i },
+        by_situation: SocialSellingProspect::SITUATIONS.transform_values { |list| list.sum { |s| counts[s].to_i } },
+        by_origin: SocialSellingProspect::ORIGINS.index_with { |o| by_origin[o].to_i },
+        by_opening_channel: SocialSellingProspect::OPENING_CHANNELS.index_with { |c| by_channel[c].to_i },
+        uncertain_openings: prospect_scope.where(opening_uncertain: true).count,
         funnel: { abordados: total_approached, responderam: replied, ganhos: counts['ganho'].to_i, perdidos: counts['perdido'].to_i,
                   taxa_resposta: total_approached.zero? ? 0 : (replied.to_f / total_approached).round(3) }
       }
     }
+  end
+
+  # Sem chamada ao gateway: o que está gravado em state (GET connection consulta o /status na hora).
+  def connection_data(setting)
+    cfg = setting.cfg
+    browser = setting.state_for('browser')
+    sync = setting.state_for('follower_sync')
+    {
+      gateway: { configured: SocialSelling::Gateway.configured?(setting), url: cfg['gateway_url'],
+                 token_set: SocialSelling::Gateway.token.present? },
+      browser: browser.slice('session', 'account', 'reachable', 'busy', 'checked_at', 'gateway_checked_at', 'last_error',
+                             'last_error_at', 'paused_at', 'resumed_at', 'detail')
+                      .merge('paused' => browser['paused'] == true, 'motivo' => browser['motivo'],
+                             'motivo_text' => browser['motivo'].present? ? SocialSelling::Browser.motivo_text(browser['motivo']) : nil,
+                             'manual_resume' => browser['manual_resume'] == true,
+                             'openings_today' => setting.counters['browser_openings'].to_i,
+                             'openings_limit' => cfg['browser_openings_per_day']),
+      follower_sync: sync.slice('last_check_at', 'next_check_at', 'last_count', 'count_error', 'last_full_read_at',
+                                'last_full_read_count', 'known_count', 'pending_new', 'queue_size', 'last_imported',
+                                'total_imported', 'imported_at', 'last_result', 'last_error', 'last_error_at')
+                         .merge('enabled' => cfg['follower_sync_enabled'] == true,
+                                'running' => (setting.state || {})['follower_sync_until'].present?,
+                                'next_full_read_at' => next_full_read_at(setting, sync))
+    }
+  end
+
+  def next_full_read_at(setting, sync)
+    return if sync['last_full_read_at'].blank?
+
+    (Time.zone.parse(sync['last_full_read_at']) + setting[:follower_full_read_hours].to_f.hours).iso8601
   end
 
   def prospect_data(p, events: true)
@@ -266,6 +368,10 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
       next_followup_at: next_followup, last_outgoing_at: p.last_outgoing_at&.iso8601, last_incoming_at: p.last_incoming_at&.iso8601,
       window_open: p.window_open?, window_closes_at: p.window_closes_at&.iso8601, approached_at: p.approached_at&.iso8601,
       outcome: p.outcome, pipeline_stage: p.pipeline_stage, error_code: p.error_code,
+      situation: SocialSellingProspect::SITUATIONS.find { |_k, list| list.include?(p.status) }&.first,
+      opening_channel: p.opening_channel, opening_uncertain: p.opening_uncertain, is_private: p.is_private,
+      followed_at: p.followed_at&.iso8601, lost_at: p.lost_at&.iso8601, lost_reason: p.lost_reason,
+      contact_id: p.contact_id, pipeline_item_id: p.pipeline_item_id,
       created_at: p.created_at&.iso8601, updated_at: p.updated_at&.iso8601
     }
     data[:events] = Array(p.events).reverse if events

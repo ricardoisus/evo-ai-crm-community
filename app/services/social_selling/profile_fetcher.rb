@@ -40,16 +40,37 @@ class SocialSelling::ProfileFetcher
     { 'erro' => "graph_#{e.class.name.demodulize.underscore}" }
   end
 
+  # Número de seguidores da própria conta (Graph API oficial, sem risco): base da detecção de seguidores novos.
+  # nil quando não há token/ig_business_id ou a Graph API falha.
+  def followers_count
+    return unless self.class.available?(@setting)
+
+    uri = URI("#{GRAPH}/#{@setting[:ig_business_id]}")
+    uri.query = URI.encode_www_form(fields: 'followers_count', access_token: self.class.token)
+    res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 10, read_timeout: 20) do |http|
+      http.request(Net::HTTP::Get.new(uri))
+    end
+    return unless res.is_a?(Net::HTTPSuccess)
+
+    count = JSON.parse(res.body)['followers_count']
+    count.is_a?(Integer) ? count : nil
+  rescue StandardError
+    nil
+  end
+
   # Foto de perfil + até MAX_GRID imagens do grid, como data URL (a CDN do Instagram expira e bloqueia o provedor).
+  # O perfil lido pelo navegador (gateway) já traz data: URL: usada como vem.
   def images(profile)
     urls = [profile['profile_picture_url']] +
            Array(profile.dig('media', 'data')).first(MAX_GRID).map { |m| m['thumbnail_url'] || m['media_url'] }
-    urls.compact.filter_map { |url| data_url(url) }
+    urls.compact_blank.filter_map { |url| data_url(url) }
   end
 
   private
 
   def data_url(url)
+    return url if url.to_s.start_with?('data:image/')
+
     uri = URI(url)
     res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https', open_timeout: 5, read_timeout: 15) do |http|
       http.request(Net::HTTP::Get.new(uri))

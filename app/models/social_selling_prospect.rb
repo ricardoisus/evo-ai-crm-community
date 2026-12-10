@@ -1,8 +1,24 @@
-# Uma pessoa a abordar no Instagram pelo Social Selling (novo seguidor, lista ou cadastro manual).
+# Uma pessoa a abordar no Instagram pelo Social Selling (seguidor novo ou existente, lista ou cadastro manual).
 class SocialSellingProspect < ApplicationRecord
-  STATUSES = %w[pendente_triagem triado nao_abordar abordagem_manual abordado respondeu ganho perdido sem_janela
-                ia_desativada pulado erro].freeze
-  ORIGINS = %w[novo_seguidor lista manual teste].freeze
+  # verificando_envio: o pedido de abertura ao navegador não teve resposta (timeout); a mesma chave é repetida
+  # até o gateway informar o resultado, sem risco de segunda mensagem.
+  STATUSES = %w[pendente_triagem triado nao_abordar abordagem_manual verificando_envio abordado respondeu ganho perdido
+                sem_janela ia_desativada pulado erro].freeze
+  # seguidor_existente: importação inicial da base de seguidores (10/12/2026).
+  ORIGINS = %w[novo_seguidor seguidor_existente lista manual teste].freeze
+  FOLLOWER_ORIGINS = %w[novo_seguidor seguidor_existente].freeze
+  OPENING_CHANNELS = %w[api navegador manual].freeze
+  # Agrupamento da tela (filtro "situação").
+  SITUATIONS = {
+    'fila' => %w[pendente_triagem triado verificando_envio],
+    'manual' => %w[abordagem_manual],
+    'abordados' => %w[abordado sem_janela],
+    'conversando' => %w[respondeu],
+    'ganhos' => %w[ganho],
+    'perdidos' => %w[nao_abordar perdido],
+    'outros' => %w[pulado erro ia_desativada]
+  }.freeze
+  QUEUE = %w[pendente_triagem triado].freeze
   ACTIVE = %w[abordado respondeu].freeze
   KEEP_EVENTS = 60
   WINDOW = 24.hours
@@ -16,6 +32,7 @@ class SocialSellingProspect < ApplicationRecord
   validates :username, presence: true, format: { with: USERNAME }, uniqueness: { scope: :inbox_id }
   validates :status, inclusion: { in: STATUSES }
   validates :origin, inclusion: { in: ORIGINS }
+  validates :opening_channel, inclusion: { in: OPENING_CHANNELS }, allow_nil: true
 
   before_validation { self.username = self.class.normalize(username) }
 
@@ -28,6 +45,17 @@ class SocialSellingProspect < ApplicationRecord
   def add_event(type, text)
     list = Array(events) + [{ 'at' => Time.current.iso8601, 'type' => type, 'text' => text.to_s.first(300) }]
     self.events = list.last(KEEP_EVENTS)
+  end
+
+  # Fora do ICP ou perdido depois: motivo e data para a aba Perdidos.
+  def mark_lost(reason)
+    self.lost_reason = reason.to_s.first(250)
+    self.lost_at = Time.current
+  end
+
+  def clear_lost
+    self.lost_reason = nil
+    self.lost_at = nil
   end
 
   def add_event!(type, text)
