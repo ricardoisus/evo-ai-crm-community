@@ -64,6 +64,9 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
     allow(SocialSelling::Gateway).to receive(:token).and_return('segredo-do-gateway')
     allow(SocialSelling::ProfileFetcher).to receive(:token).and_return('graph-token')
     allow_any_instance_of(SocialSelling::OpeningWriter).to receive(:call).and_return(opening)
+    # conversas do Direct já lidas (sem ninguém nelas): ver spec/services/social_selling/existing_conversation_spec.rb
+    allow(SocialSelling::DirectSync).to receive(:fresh?).and_return(true)
+    allow_any_instance_of(SocialSelling::DirectSync).to receive(:call)
     travel_to noon
   end
 
@@ -231,7 +234,7 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
   end
 
   describe 'triagem com o perfil do navegador' do
-    let(:llm) { instance_double(SocialSelling::Llm) }
+    let(:llm) { instance_double(SocialSelling::Llm, last_usage: nil) }
 
     before do
       allow(SocialSelling::Llm).to receive(:new).and_return(llm)
@@ -334,6 +337,7 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
 
   describe 'abertura nos 3 caminhos' do
     it '1) conversa com janela aberta -> API oficial (canal api)' do
+      allow(SocialSelling::ExistingConversation).to receive(:source).and_return(nil) # regra testada em existing_conversation_spec
       contact, ci = ig_contact('ana.semijoias')
       conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
       conv.messages.create!(inbox: box, message_type: :incoming, content: 'Oi', sender: contact, created_at: noon - 1.hour)
@@ -426,6 +430,7 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
     end
 
     it 'limite do navegador no dia: no ciclo a pessoa espera na fila; quem tem janela sai pela API' do
+      allow(SocialSelling::ExistingConversation).to receive(:source).and_return(nil) # regra testada em existing_conversation_spec
       setting.update!(config: setting.config.merge('browser_openings_per_day' => 1))
       setting.bump!('browser_openings', true)
       waiting = queued(username: 'sem.janela')

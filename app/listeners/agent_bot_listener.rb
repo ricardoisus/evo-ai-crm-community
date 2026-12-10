@@ -429,6 +429,13 @@ class AgentBotListener < BaseListener
   end
 
   def process_message_event(method_name, agent_bot, message, _event)
+    # Social Selling: primeira mensagem de conversa sem histórico na Evo espera o histórico do Direct
+    # (SocialSelling::HistoryImport); o job entrega a mensagem ao agente depois.
+    if SocialSelling::HistoryImport.hold?(agent_bot, message, method_name)
+      Rails.logger.info "[AgentBot Listener] Holding message #{message.id} until the Instagram Direct history is imported"
+      return
+    end
+
     if transcribe_audio_first?(method_name, agent_bot, message)
       Rails.logger.info "[AgentBot Listener] Audio received with per-inbox transcription on; transcribing before dispatch (message #{message.id})"
       AgentBots::TranscribeAudioAndDispatchJob.perform_later(agent_bot.id, message.id, method_name)

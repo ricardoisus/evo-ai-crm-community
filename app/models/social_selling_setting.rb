@@ -28,6 +28,11 @@ class SocialSellingSetting < ApplicationRecord
     'follower_full_read_hours' => 6,
     'exclude_usernames' => [],
     'browser_openings_per_day' => 30,
+    # Conversas existentes no Direct (SocialSelling::DirectSync): quem já conversa nunca recebe abertura.
+    'direct_sync_enabled' => true,
+    'direct_sync_hours' => 6,
+    # Histórico do Direct antes do agente responder à primeira mensagem (SocialSelling::HistoryImport).
+    'history_import_enabled' => true,
     'followup_messages' => {
       '1' => "Retomando por aqui{nome}.\n\nEu pergunto porque a Incon ajuda marcas a atrair e ativar revendedoras em consignação.\n\n" \
              'Hoje você trabalha com revendedoras?',
@@ -40,7 +45,8 @@ class SocialSellingSetting < ApplicationRecord
   EDITABLE = %w[auto_approach hours_start hours_end max_openings_per_day max_followups_per_day followup_after_hours
                 max_followups opening_interval_min followup_interval_min followup_messages ig_business_id model
                 pipeline_id stage_ids notify_user_ids follower_sync_enabled follower_sync_minutes
-                follower_full_read_hours exclude_usernames browser_openings_per_day remote_login_url].freeze
+                follower_full_read_hours exclude_usernames browser_openings_per_day remote_login_url
+                direct_sync_enabled direct_sync_hours history_import_enabled].freeze
   COUNTER_KEYS = %w[day openings followups browser_openings consecutive_errors].freeze
 
   belongs_to :inbox
@@ -189,6 +195,7 @@ class SocialSellingSetting < ApplicationRecord
                                                     c['max_followups'].to_i.between?(0, 3)
     errors.add(:config, 'limite de aberturas pelo navegador inválido') unless c['browser_openings_per_day'].to_i.between?(0, 60)
     errors.add(:config, 'intervalo da leitura de seguidores inválido') unless c['follower_sync_minutes'].to_i.between?(5, 1440)
+    errors.add(:config, 'intervalo da leitura das conversas do Direct inválido') unless c['direct_sync_hours'].to_f.between?(1, 72)
     errors.add(:config, 'intervalo da leitura completa inválido') unless c['follower_full_read_hours'].to_f.between?(1, 168)
     errors.add(:config, 'endereço da tela remota inválido (use https://)') if c['remote_login_url'].present? &&
                                                                            !c['remote_login_url'].to_s.match?(%r{\Ahttps://[^\s/?#]+[^\s]*\z}i)

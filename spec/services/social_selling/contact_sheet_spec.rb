@@ -75,7 +75,7 @@ RSpec.describe SocialSelling::ContactSheet do
   describe 'na triagem' do
     let(:box) { Inbox.create!(name: 'inconvendas', channel: Channel::Api.create!, enable_auto_assignment: false) }
     let(:setting) { SocialSellingSetting.create!(inbox: box, enabled: true, config: { 'ig_business_id' => '17841' }) }
-    let(:llm) { instance_double(SocialSelling::Llm) }
+    let(:llm) { instance_double(SocialSelling::Llm, last_usage: nil) }
     let(:prospect) { SocialSellingProspect.create!(inbox: box, username: 'ana.semijoias', origin: 'novo_seguidor') }
 
     before do

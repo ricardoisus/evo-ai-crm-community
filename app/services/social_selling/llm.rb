@@ -7,6 +7,9 @@ class SocialSelling::Llm
   OPEN_TIMEOUT = 10
   READ_TIMEOUT = 90
 
+  # usage da última chamada (formato OpenAI: prompt_tokens, completion_tokens, total_tokens, *_details)
+  attr_reader :last_usage
+
   def initialize(setting)
     @setting = setting
   end
@@ -22,7 +25,9 @@ class SocialSelling::Llm
 
     body = { model: @setting[:model].presence || 'gpt-5.4-mini', messages: messages }
     body[:response_format] = { type: 'json_schema', json_schema: { name: name, strict: true, schema: schema } } if schema
-    content = request(body).dig('choices', 0, 'message', 'content').to_s
+    data = request(body)
+    @last_usage = data['usage'].is_a?(Hash) ? data['usage'] : nil
+    content = data.dig('choices', 0, 'message', 'content').to_s
     schema ? JSON.parse(content) : content.strip
   rescue JSON::ParserError
     raise Error, 'resposta_invalida'

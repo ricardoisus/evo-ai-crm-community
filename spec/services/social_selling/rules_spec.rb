@@ -64,7 +64,7 @@ RSpec.describe SocialSelling::Triage do
   it 'simulação (origem teste) não lê o perfil real e usa só a descrição' do
     p = SocialSellingProspect.new(inbox: box, username: 'oricardohenrique_', origin: 'teste', profile_notes: 'Engenheiro, fotos de família')
     expect_any_instance_of(SocialSelling::ProfileFetcher).not_to receive(:fetch)
-    llm = instance_double(SocialSelling::Llm)
+    llm = instance_double(SocialSelling::Llm, last_usage: nil)
     allow(SocialSelling::Llm).to receive(:new).and_return(llm)
     expect(llm).to receive(:chat) do |messages, **|
       expect(messages.last[:content].first[:text]).to include('Engenheiro, fotos de família')

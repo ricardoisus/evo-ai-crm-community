@@ -45,6 +45,8 @@ class SocialSelling::Gateway
   READ_TIMEOUT = 60
   FOLLOWERS_TIMEOUT = 600 # ~30 s para 150 seguidores; teto generoso para listas grandes
   MESSAGE_TIMEOUT = 200   # README: POST /messages leva 30-120 s; usar >= 180 s
+  THREADS_TIMEOUT = 600   # lista de conversas do Direct: rola a caixa de entrada inteira (~5 conversas por página)
+  THREAD_TIMEOUT = 150    # histórico de uma conversa (abre e rola para cima)
 
   def self.token
     ENV.fetch('SOCIAL_SELLING_GATEWAY_TOKEN', '').presence
@@ -100,6 +102,19 @@ class SocialSelling::Gateway
   # Formato do business_discovery + is_private; imagens já como data: URL.
   def profile(username)
     request(:get, "/profiles/#{ERB::Util.url_encode(username.to_s)}")
+  end
+
+  # Conversas existentes no Direct (caixa de entrada + solicitações), sem abrir nenhuma:
+  # {count, complete, motivo?, threads: [{username, full_name, thread_key, thread_id, folder, is_group, last_activity_at}]}
+  def threads(max: 2000)
+    request(:get, "/threads?max=#{max.to_i}", read_timeout: THREADS_TIMEOUT)
+  end
+
+  # Histórico de uma conversa (do mais antigo ao mais novo): {username, thread_key, count, complete, opened,
+  # messages: [{id, direction: entrada|saida, kind, text, sent_at}]}. NotFound = sem conversa no Direct.
+  def thread(username, thread_key: nil, limit: 50)
+    query = URI.encode_www_form({ limit: limit.to_i, thread_key: thread_key.presence }.compact)
+    request(:get, "/threads/#{ERB::Util.url_encode(username.to_s)}?#{query}", read_timeout: THREAD_TIMEOUT)
   end
 
   # {status: enviado|nao_enviado|incerto, thread_id?, motivo?}. Repetir a mesma chave nunca reenvia.
