@@ -29,6 +29,14 @@ module Automations
         deliver(text, { text: text })
       end
 
+      # The image by its public URL, then the caption as a separate message (Instagram has no captions).
+      def send_image(url, caption = nil)
+        id = deliver('', { attachment: { type: 'image', payload: { url: url } } })
+        return id if id.blank? || caption.blank?
+
+        send_text(caption)
+      end
+
       # options: [{ 'id' => 'aut-<token>-<n>', 'title' => '...' }]
       def send_choice(question, options, _token)
         message = build_payload(question, options)

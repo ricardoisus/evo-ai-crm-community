@@ -48,6 +48,27 @@ module Automations
         nil
       end
 
+      IMAGE_MAX_BYTES = 16.megabytes
+
+      # Sends an image from the Typebot (downloaded and stored as the message attachment), with an optional caption.
+      # Returns provider_id or nil (uncertain: never resent).
+      def send_image(url, caption = nil)
+        file = Down.download(url, max_size: IMAGE_MAX_BYTES)
+        message = @conversation.messages.new(
+          inbox: @inbox, content: caption.to_s, message_type: :outgoing, source: :imported, status: :sent,
+          content_attributes: { 'whatsapp_observed' => true, 'automation' => true }
+        )
+        attachment = message.attachments.new(file_type: :image)
+        attachment.file.attach(io: file, filename: file.original_filename.presence || 'imagem.jpg',
+                               content_type: file.content_type.presence || 'image/jpeg')
+        message.save!
+        id = provider.send_message(@number, message)
+        finalize_message(message, id)
+      rescue StandardError => e
+        Rails.logger.warn("[Automations::Channels::Whatsapp] send_image failed (#{e.class})")
+        nil
+      end
+
       private
 
       def provider

@@ -24,14 +24,17 @@ module Automations
           next if CraQualificationSession.exists?(conversation: conversation)
 
           session = AutomationSession.open_sessions.find_by(conversation: conversation)
+          session = replace_on_new_click(session, message) if session
           if session
             advance(session, message, selection)
+            session
           elsif message.incoming?
             create_session(conversation, message)
           end
         end
       rescue StandardError => e
         Rails.logger.warn("[Automations::Gatekeeper] observation failed (#{e.class})")
+        nil
       end
 
       private
@@ -43,17 +46,84 @@ module Automations
         check_human!(session, message) and return
         check_conversation_takeover!(session) and return
 
+        note_inbound(session) if message.incoming?
+
         if selection && valid_tap?(session, selection)
           apply_tap(session, selection)
+        elsif message.incoming? && human_request?(session, message)
+          notify(session, 'human_request')
+        elsif message.incoming? && session.state == 'waiting' && session.input_kind == 'text'
+          typed_text(message).present? && selection.blank? ? apply_text(session, message) : invalid_reply(session)
         elsif message.incoming? && session.state.in?(%w[waiting inflight]) && session.options.present?
-          record_typed(session)
+          session.automation.invalid_reply_text && session.state == 'waiting' ? invalid_reply(session) : record_typed(session)
         end
+      end
+
+      # --- Flow settings (Automation#settings; inert when empty) ---------------
+
+      # Activity from the lead: base of the reminders and, with idle_expiry, of the session expiry.
+      def note_inbound(session)
+        attrs = { last_inbound_at: Time.current }
+        attrs[:expires_at] = Time.current + session.automation.expiry_seconds if session.automation.idle_expiry?
+        session.update!(attrs)
+      end
+
+      def human_request?(session, message)
+        keywords = session.automation.human_keywords
+        return false if keywords.empty? || session.state != 'waiting'
+
+        text = normalize(typed_text(message)).squish
+        keywords.any? { |kw| text.include?(kw) }
+      end
+
+      def typed_text(message)
+        message.content.to_s.strip
+      end
+
+      # A notice is sent by the conductor (it may call the channel); the gatekeeper only records it.
+      def notify(session, notice)
+        session.update!(notice: notice, state: 'pending')
+      end
+
+      def invalid_reply(session)
+        return record_typed(session) unless session.automation.invalid_reply_text
+
+        count = session.invalid_count + 1
+        session.update!(invalid_count: count)
+        notify(session, count >= session.automation.invalid_max ? 'give_up' : 'invalid')
+      end
+
+      def apply_text(session, message)
+        session.update!(
+          answers: session.answers + [{ 'answer' => typed_text(message)[0, 2000], 'sent' => false }],
+          state: 'pending', token: SecureRandom.hex(12), typed_at: nil, invalid_count: 0, reminders_sent: 0
+        )
+      end
+
+      # --- New ad click while a session is open --------------------------------
+
+      def replace_on_new_click(session, message)
+        automation = session.automation
+        return session unless message.incoming? && automation.new_click_restarts? && generic_ad_entry?(automation, message)
+        return session if same_click?(session, message)
+
+        session.update!(state: 'human', result: 'replaced:new_click')
+        nil
+      end
+
+      def same_click?(session, message)
+        previous = click_of(session.entry_message)
+        previous.present? && previous == click_of(message)
+      end
+
+      def click_of(message)
+        message&.content_attributes&.dig('lead_acquisition', 'ctwa_clid')
       end
 
       def check_expiry!(session)
         return false unless session.expires_at <= Time.current
 
-        session.update!(state: 'human')
+        session.update!(state: 'human', result: 'handoff:expired')
         true
       end
 
@@ -122,7 +192,9 @@ module Automations
           answers: session.answers + [answer_entry],
           state: 'pending',
           token: SecureRandom.hex(12),
-          typed_at: nil
+          typed_at: nil,
+          invalid_count: 0,
+          reminders_sent: 0
         )
       end
 
@@ -145,6 +217,7 @@ module Automations
           state: 'pending',
           token: SecureRandom.hex(12),
           expires_at: Time.current + automation.expiry_seconds,
+          last_inbound_at: Time.current,
           answers: []
         )
       end
@@ -184,11 +257,22 @@ module Automations
       end
 
       def conversation_eligible?(automation, conversation, message)
+        return reentry_eligible?(automation, conversation) if automation.new_click_restarts?
+
         conversation.open? &&
           conversation.assignee_id.nil? &&
           automation.activated_at.present? &&
           conversation.created_at >= automation.activated_at &&
           only_greetings_before?(conversation, message)
+      end
+
+      # "New click restarts": an old conversation qualifies again on a new ad click, unless a person
+      # took it over (the last session ended with someone from the team, not by expiry or a newer click).
+      def reentry_eligible?(automation, conversation)
+        return false unless conversation.assignee_id.nil? && automation.activated_at.present?
+
+        last = AutomationSession.where(conversation: conversation).order(:created_at).last
+        last.nil? || last.state == 'done' || last.result.in?(%w[handoff:expired replaced:new_click])
       end
 
       def only_greetings_before?(conversation, message)
@@ -208,10 +292,25 @@ module Automations
         return true if test_number?(automation, phone)
         return false if automation.activated_at.blank?
 
+        return generic_ad_entry?(automation, message) unless CraQualification::Flow.cra?(message.conversation.inbox.channel)
+
         # Same rule as the fixed triage; the greeting check follows this inbox's greeting hashes.
         CraQualification::Flow.ad_entry_for?(message, automation.activated_at) do |prior|
           greeting_message?(prior, message.conversation)
         end
+      end
+
+      # Any other inbox: the ad signal (click ID or ad reply) must belong to this very message and be newer
+      # than the activation.
+      def generic_ad_entry?(automation, message)
+        signal = message.content_attributes['lead_acquisition'] || {}
+        return false unless message.incoming? && automation.activated_at.present?
+        return false unless signal['ctwa_clid'].present? || signal['tracking_ad_referral'] == true
+        return false if signal['provider_message_id'].present? && signal['provider_message_id'] != message.source_id
+
+        Time.iso8601(signal.fetch('occurred_at')) >= automation.activated_at
+      rescue ArgumentError, KeyError
+        false
       end
 
       def keyword_trigger?(automation, message)

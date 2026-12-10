@@ -16,6 +16,7 @@ module Automations
     end
 
     def run(result)
+      @result = result
       @automation.actions.fetch(result, []).each do |action|
         outcome = perform(action)
         return :pending if outcome == :pending
@@ -35,6 +36,7 @@ module Automations
       when 'move_to_stage' then move_to_stage(action['stage_id'])
       when 'add_labels' then add_labels(action['labels'])
       when 'cra_qualified' then cra_qualified
+      when 'webhook' then Automations::Webhook.call(@session, action, @result)
       # handoff_human, unknown types and (until Task 9 wires it) handoff_ai go to a person.
       else :human
       end

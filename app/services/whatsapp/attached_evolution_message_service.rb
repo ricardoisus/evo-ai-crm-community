@@ -72,8 +72,10 @@ class Whatsapp::AttachedEvolutionMessageService < Whatsapp::IncomingMessageEvolu
     handle_contacts if message_type == 'contacts'
     attach_observed_media if media_attachment?
     LeadAutomations::CaptureEvent.persist_message(@message, raw: @raw_message, inbox: inbox, params: params)
-    CraQualification::Flow.observe(@message, selection: @qualification_selection) if CraQualification::Flow.cra?(inbox.channel)
-    Automations::Gatekeeper.observe(@message, selection: @automation_selection)
+    triage = CraQualification::Flow.observe(@message, selection: @qualification_selection) if CraQualification::Flow.cra?(inbox.channel)
+    automation = Automations::Gatekeeper.observe(@message, selection: @automation_selection)
+    # The job delivers whichever session this message moved, right after the ingress commits.
+    triage.is_a?(CraQualificationSession) ? triage : automation
   end
 
   def ignore_message?

@@ -70,8 +70,39 @@ RSpec.describe Automations::Typebot::Client do
       expect(options[2]).to include('title' => 'Outra situação', 'description' => '')
     end
 
-    it 'raises Unavailable for a non-choice input' do
-      body[:input] = { type: 'text input' }
+    it 'reads a free-text question, image balloons and #crm dado lines' do
+      body[:messages] = [rich([{ text: 'Oi!' }]), { type: 'image', content: { url: 'https://cdn.example.com/a.jpg' } },
+                         rich([{ text: '#crm dado nome=Maria Souza' }], [{ text: '#crm dado Qual a cidade?=Joinville' }]),
+                         rich([{ text: 'Seu e-mail?' }])]
+      body[:input] = { type: 'email input', options: {} }
+      stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_return(status: 200, body: body.to_json, headers: headers)
+      step = client.start('pub1')
+      expect(step.input_kind).to eq('text')
+      expect(step.options).to eq([])
+      expect(step.items).to eq([{ 'kind' => 'text', 'text' => 'Oi!' }, { 'kind' => 'image', 'url' => 'https://cdn.example.com/a.jpg' },
+                                { 'kind' => 'text', 'text' => 'Seu e-mail?' }])
+      expect(step.data).to eq('nome' => 'Maria Souza', 'Qual a cidade?' => 'Joinville')
+    end
+
+    it 'sends prefilled variables to startChat' do
+      stub = stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat")
+             .with(body: { prefilledVariables: { nome: 'Maria' } }.to_json)
+             .to_return(status: 200, body: body.to_json, headers: headers)
+      client.start('pub1', { 'nome' => 'Maria' })
+      assert_requested(stub)
+    end
+
+    it 'reads any result name from #crm resultado' do
+      body[:messages] = [rich([{ text: '#crm resultado=cadastro' }])]
+      body.delete(:input)
+      stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_return(status: 200, body: body.to_json, headers: headers)
+      step = client.start('pub1')
+      expect(step.commands).to eq([[:result, 'cadastro']])
+      expect(step.input_kind).to be_nil
+    end
+
+    it 'raises Unavailable for an input it cannot relay (file upload)' do
+      body[:input] = { type: 'file input' }
       stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_return(status: 200, body: body.to_json, headers: headers)
       expect { client.start('pub1') }.to raise_error(Automations::Typebot::Unavailable)
     end
