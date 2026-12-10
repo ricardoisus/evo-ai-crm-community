@@ -15,8 +15,9 @@ class SocialSelling::FollowupWriter
     tom próximo, simples e respeitoso, como a mesma pessoa da equipe que escreveu antes. LEIA o histórico: não repita
     frases nem a pergunta já feitas, mantenha o mesmo tratamento (nome/"você"/"vocês") e a mesma saudação já usada (sem
     nome se ela foi tratada como marca/loja), e não cumprimente de novo como se fosse a primeira vez. Use o perfil para
-    manter o assunto concreto (o que ela vende, se já trabalha com revendedoras, se é revendedora/representante de
-    outra marca: aí fale da equipe dela). Siga a DIREÇÃO do número indicada (é guia de conteúdo, não texto para copiar).
+    manter o assunto concreto (o que ela vende; se a classe é vende_com_revendedoras ela JÁ trabalha com revendedoras:
+    nunca pergunte isso, fale de captação/ativação; se é revendedora/representante de outra marca, fale da equipe dela).
+    Nunca escreva @ de perfis. Siga a DIREÇÃO do número indicada (é guia de conteúdo, não texto para copiar).
     Formato: 2 ou 3 parágrafos curtos separados por linha em branco (\\n\\n); no máximo UMA pergunta, no fim (o
     follow-up 3 pode terminar sem pergunta, pedindo o WhatsApp com DDD); sem preço, reunião, horário, áudio, lista ou
     link; no máximo 1 emoji; nunca as palavras gancho, dossiê ou triagem.
@@ -44,7 +45,7 @@ class SocialSelling::FollowupWriter
         schema: SCHEMA, name: 'followup'
       )
       text = clean(data['mensagem'])
-      reason = self.class.invalid_reason(text, number: number, history: history)
+      reason = self.class.invalid_reason(text, number: number, history: history, classe: ficha['classe'])
       return text unless reason
 
       feedback = "\nA versão anterior foi recusada (#{reason}): #{text.to_s.first(400).inspect}. Reescreva cumprindo as regras."
@@ -54,7 +55,7 @@ class SocialSelling::FollowupWriter
     nil
   end
 
-  def self.invalid_reason(text, number:, history: '')
+  def self.invalid_reason(text, number:, history: '', classe: nil)
     t = text.to_s.strip
     paras = t.split(/\n{2,}/).map(&:strip).reject(&:empty?)
     questions = t.count('?')
@@ -64,6 +65,8 @@ class SocialSelling::FollowupWriter
     return 'sem_paragrafos' if paras.size < 2
     return 'paragrafos' if paras.size > 3
     return 'emoji' if t.scan(/\p{Extended_Pictographic}/).size > 1
+    return 'arroba' if t.include?('@')
+    return 'pergunta_ja_respondida' if classe == 'vende_com_revendedoras' && t.match?(SocialSelling::OpeningWriter::ALREADY_ANSWERED)
     return 'uma_pergunta_no_fim' if questions > 1 || (questions == 1 && !t.end_with?('?'))
     return 'sem_pergunta' if questions.zero? && number.to_i < 3
     return 'sem_whatsapp' if number.to_i >= 3 && !t.match?(/whats/i)

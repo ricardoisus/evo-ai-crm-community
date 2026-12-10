@@ -65,9 +65,22 @@ RSpec.describe 'Social Selling: abertura e follow-up personalizados' do
 
     it 'exige observação concreta: só saudação + boas-vindas + pergunta é recusado' do
       dry = "Oi, Carla!\n\nVi que você chegou por aqui, seja muito bem-vinda!\n\nHoje você trabalha com revendedoras?"
-      expect(described_class.invalid_reason(dry, classe: 'inconclusivo', tipo: 'pessoal', name: 'Carla', observacao: '')).to eq('sem_observacao')
+      expect(described_class.invalid_reason(dry, classe: 'inconclusivo', tipo: 'pessoal', name: 'Carla', observacao: '', welcome: true)).to eq('sem_observacao')
       seco = "Oi, La!\n\nAqui é da Incon.\n\nHoje você trabalha com revendedoras?"
       expect(described_class.invalid_reason(seco, classe: 'inconclusivo', tipo: 'marca_loja', name: nil, observacao: '')).not_to be_nil
+    end
+
+    it 'sem boas-vindas para quem não é novo seguidor, sem @ e sem empilhar observações' do
+      args = { classe: 'vende_sem_revenda', tipo: 'pessoal', name: 'Jessica', observacao: 'bio cita a marca Maria Flor' }
+      welcome = "Oi, Jessica!\n\nVi que você chegou por aqui, seja muito bem-vinda!\n\nVi a Maria Flor na sua bio.\n\n" \
+                'Hoje a Maria Flor trabalha com revendedoras?'
+      expect(described_class.invalid_reason(welcome, **args)).to eq('boas_vindas_indevida')
+      expect(described_class.invalid_reason(welcome, **args, welcome: true)).to be_nil
+      arroba = "Oi, Jessica!\n\nVi a @mariaflorsemijoias_ na sua bio.\n\nHoje a Maria Flor trabalha com revendedoras?"
+      expect(described_class.invalid_reason(arroba, **args)).to eq('arroba')
+      longa = "Oi, Jessica!\n\nVi a Maria Flor na sua bio.\n\nTambém notei que o grid mostra semijoias.\n\n" \
+              'Hoje a Maria Flor trabalha com revendedoras?'
+      expect(described_class.invalid_reason(longa, **args)).to eq('paragrafos')
     end
 
     it 'quem já recruta revendedoras não é perguntado se trabalha com revendedoras' do
@@ -200,6 +213,12 @@ RSpec.describe 'Social Selling: abertura e follow-up personalizados' do
         expect(llm).not_to receive(:chat)
         expect(SocialSelling::Cycle.new(setting.reload).followup!(p, 1)['action']).to eq('respondeu')
         expect(conv.messages.outgoing.count).to eq(1)
+      end
+
+      it 'validador: não pergunta de novo se trabalha com revendedoras a quem já recruta' do
+        text = "Retomando por aqui.\n\nHoje vocês já trabalham com revendedoras ou ainda estão estruturando isso?"
+        expect(SocialSelling::FollowupWriter.invalid_reason(text, number: 1, classe: 'vende_com_revendedoras')).to eq('pergunta_ja_respondida')
+        expect(SocialSelling::FollowupWriter.invalid_reason(text, number: 1, classe: 'vende_sem_revenda')).to be_nil
       end
 
       it 'validador: recusa repetir a abertura e exige WhatsApp no último' do

@@ -37,9 +37,9 @@ class SocialSelling::OpeningWriter
     SAUDAÇÃO (1º parágrafo): marca_loja = "Oi, tudo bem?" (NUNCA invente nome a partir do nome da loja); pessoa com
     primeiro nome confiável = "Oi, <Nome>, tudo bem?" ou "Oi, <Nome>!"; na dúvida, "Oi, tudo bem?". nome_pessoa = o nome
     usado na saudação, ou vazio.
-    Se a origem for novo_seguidor, dê boas-vindas porque a pessoa começou a seguir a Incon ("Vi que você chegou por aqui,
-    seja muito bem-vinda!"; bem-vindo se masculino; indefinido: "que bom ter você com a gente!"); pode juntar com a
-    observação no mesmo parágrafo.
+    SÓ se a origem for novo_seguidor, dê boas-vindas porque a pessoa acabou de seguir a Incon ("Vi que você chegou por
+    aqui, seja muito bem-vinda!"; bem-vindo se masculino; indefinido: "que bom ter você com a gente!"), num parágrafo
+    próprio depois da saudação. Para qualquer outra origem (seguidor_existente etc.), NADA de boas-vindas.
     OBSERVAÇÃO OBRIGATÓRIA: uma frase com um fato real e específico do perfil (o que vende, linhas de produto, se chama
     revendedoras, cidade, marca citada na bio, o que o grid mostra), dita com naturalidade. Ex.: "Achei legal que vocês
     trabalham com uma variedade interessante de produtos, incluindo semijoias." ou "Vi que a empresa de vocês trabalha
@@ -55,14 +55,17 @@ class SocialSelling::OpeningWriter
     Use "você" para pessoa e "vocês" para marca/loja.
     Se houver HISTÓRICO de conversa, leia-o antes: não repita o que já foi dito, responda ao que a pessoa escreveu e
     trate-a de forma coerente com a conversa.
-    Formato: 3 ou 4 parágrafos curtos separados por linha em branco (\\n\\n), cada um com 1 frase (o 1º é a saudação);
+    Formato: EXATAMENTE 3 parágrafos curtos separados por linha em branco (\\n\\n): saudação; UMA frase de observação
+    (no máximo uns 25 palavras, uma ideia só: não empilhe fatos); a pergunta. Só novo_seguidor tem 4 (saudação,
+    boas-vindas, observação, pergunta). Cite a marca pelo NOME, nunca por @ (não escreva @ de nenhum perfil); não repita
+    "Vi que" em duas frases.
     sem preço, reunião, horário, áudio, lista ou link; no máximo 1 emoji; nunca as palavras gancho, dossiê ou triagem.
   TXT
 
   GREETING_NAME = /\AOi,\s+(?!tudo\b)([\p{L}'-]+)/i
   WELCOME_ONLY = /\AVi que voc[eê] chegou por aqui[^.!?]*[.!?]\z/i
   THEME = /revend|revenda|consultor|representant|equipe|pedido|cadastr|capta|gente nova|entrada de|distribu|venda|vend[ea]m?\b/i
-  ALREADY_ANSWERED = /trabalha\w*\s+(tamb[eé]m\s+)?com\s+revend/i
+  ALREADY_ANSWERED = /(trabalha|conta)\w*\s+(j[aá]\s+|tamb[eé]m\s+)*com\s+revend/i
 
   def initialize(setting)
     @setting = setting
@@ -88,7 +91,8 @@ class SocialSelling::OpeningWriter
       )
       text = clean(data['mensagem'])
       reason = self.class.invalid_reason(text, classe: dossier['classe'], tipo: data['tipo_perfil'],
-                                               name: self.class.person_name(prospect), observacao: data['observacao'])
+                                               name: self.class.person_name(prospect), observacao: data['observacao'],
+                                               welcome: self.class.welcome?(prospect))
       unless reason
         @last_result = data.merge('mensagem' => text)
         return text
@@ -141,7 +145,9 @@ class SocialSelling::OpeningWriter
   end
 
   # nil = válida; senão o motivo. Sem os parâmetros (edição na tela), só as regras de conteúdo e formato.
-  def self.invalid_reason(text, classe: nil, tipo: nil, name: :any, observacao: :any)
+  WELCOME = /bem-vind|chegou por aqui|que bom ter voc/i
+
+  def self.invalid_reason(text, classe: nil, tipo: nil, name: :any, observacao: :any, welcome: nil)
     t = text.to_s.strip
     paras = t.split(/\n{2,}/).map(&:strip).reject(&:empty?)
     last = paras.last.to_s
@@ -155,6 +161,11 @@ class SocialSelling::OpeningWriter
     return 'paragrafos' if paras.size > 4
     return 'emoji' if t.scan(/\p{Extended_Pictographic}/).size > 1
     return nil if name == :any # edição manual: sem a checagem de saudação/observação
+
+    return 'tamanho' if t.length > (welcome ? 360 : 300)
+    return 'arroba' if t.include?('@')
+    return 'boas_vindas_indevida' if !welcome && t.match?(WELCOME)
+    return 'paragrafos' if paras.size > (welcome ? 4 : 3)
 
     return 'saudacao' unless paras.first.match?(/\AOi\b/i)
 
