@@ -52,6 +52,21 @@ RSpec.describe Evolution::AttachExistingInstance do
     expect(Channel::Whatsapp.count).to eq(0)
   end
 
+  it 'stages a known subscription and rechecks ownership before cutover' do
+    previous = { 'enabled' => true, 'url' => 'https://old.example.test/events', 'events' => ['MESSAGES_UPSERT'] }
+    observed = previous.dup
+    allow(client).to receive(:webhook) { remote_config || observed }
+    box = service.stage(previous_webhook: previous)
+    expect(box.channel.provider_config['attachment_state']).to eq('pending')
+    expect(client).not_to have_received(:set_webhook)
+    observed = previous.merge('url' => 'https://different.example.test')
+    expect { service.perform(previous_webhook: previous) }.to raise_error(described_class::Conflict)
+    expect(client).not_to have_received(:set_webhook)
+    observed = previous
+    expect(service.perform(previous_webhook: previous).id).to eq(box.id)
+    expect(client).to have_received(:set_webhook).once
+  end
+
   it 'refuses a mismatched number, closed connection and ambiguous instance' do
     remote['ownerJid'] = '15550000002@s.whatsapp.net'
     expect { service.perform }.to raise_error(described_class::Conflict)

@@ -25,6 +25,7 @@ class Whatsapp::AttachedEvolutionMessageService < Whatsapp::IncomingMessageEvolu
     @raw_message = params[:data]
     @qualification_selection = CraQualification::Interaction.selection(@raw_message) if @raw_message.is_a?(Hash) && CraQualification::Flow.cra?(inbox.channel)
     @automation_selection = Automations::Selection.parse(@raw_message) if @raw_message.is_a?(Hash) && !@qualification_selection
+    @intake_content = intake_interactive_text if inbox.channel.provider_config['intake_worker'] == true
     normalize_lid_alternate!
     return observe_reaction if reaction?
     return unless processable_observation?
@@ -76,13 +77,13 @@ class Whatsapp::AttachedEvolutionMessageService < Whatsapp::IncomingMessageEvolu
   end
 
   def ignore_message?
-    return false if @qualification_selection || @automation_selection
+    return false if @qualification_selection || @automation_selection || @intake_content
 
     super
   end
 
   def message_type
-    return 'text' if @qualification_selection || @automation_selection
+    return 'text' if @qualification_selection || @automation_selection || @intake_content
 
     super
   end
@@ -90,8 +91,22 @@ class Whatsapp::AttachedEvolutionMessageService < Whatsapp::IncomingMessageEvolu
   def message_content
     return CraQualification::Interaction.label(@qualification_selection) if @qualification_selection
     return automation_selection_label if @automation_selection
+    return @intake_content if @intake_content
 
     super
+  end
+
+  def intake_interactive_text
+    return unless @raw_message.is_a?(Hash)
+
+    msg = @raw_message[:message]
+    return unless msg.is_a?(Hash)
+
+    msg.dig(:buttonsResponseMessage, :selectedDisplayText).presence ||
+      msg.dig(:templateButtonReplyMessage, :selectedDisplayText).presence ||
+      msg.dig(:listResponseMessage, :title).presence ||
+      msg.dig(:listMessage, :description).presence || msg.dig(:buttonsMessage, :contentText).presence ||
+      msg.dig(:interactiveMessage, :body, :text).presence
   end
 
   def automation_selection_label
