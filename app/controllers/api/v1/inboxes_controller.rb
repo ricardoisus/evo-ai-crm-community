@@ -221,6 +221,13 @@ module Api
                 agent_bot_inbox.failure_watch = raw.is_a?(Hash) ? raw.to_h.deep_stringify_keys : {}
               end
 
+              # Ritmo humano das respostas do agente (AgentBots::ReplyPacing): objeto livre; {} desliga.
+              if config_params.key?(:reply_pacing)
+                raw = config_params[:reply_pacing]
+                raw = raw.to_unsafe_h if raw.respond_to?(:to_unsafe_h)
+                agent_bot_inbox.reply_pacing = raw.is_a?(Hash) ? raw.to_h.deep_stringify_keys : {}
+              end
+
               # Handle moderation configuration
               if config_params.key?(:moderation_enabled)
                 agent_bot_inbox.moderation_enabled = config_params[:moderation_enabled] || false

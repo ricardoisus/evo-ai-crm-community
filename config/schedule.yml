@@ -139,6 +139,12 @@ social_selling_cycle_job:
   queue: scheduled_jobs
   description: 'Instagram Social Selling: sync replies, triage profiles, send one opening or follow-up per step'
 
+social_selling_lead_watch_job:
+  cron: '* * * * *'
+  class: 'SocialSelling::LeadWatchJob'
+  queue: scheduled_jobs
+  description: 'Instagram Social Selling: lead handoff (5-minute email wait, AI switch-off after the lead, late email to Clint)'
+
 social_selling_follower_sync_job:
   cron: '* * * * *'
   class: 'SocialSelling::FollowerSyncJob'
