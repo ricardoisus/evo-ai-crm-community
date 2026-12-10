@@ -321,6 +321,25 @@ Rails.application.routes.draw do
       get 'cra_qualification/:inbox_id', to: 'cra_qualification#show'
       patch 'cra_qualification/:inbox_id', to: 'cra_qualification#update'
 
+      get 'social_selling/inboxes', to: 'social_selling#inboxes'
+      scope 'social_selling/:inbox_id', controller: :social_selling, as: :social_selling do
+        get '/', action: :show
+        patch '/', action: :update
+        post :pause
+        post :resume
+        post :run
+        get :prospects
+        post :prospects, action: :create_prospects
+        get 'prospects/:id', action: :prospect
+        patch 'prospects/:id', action: :update_prospect
+        delete 'prospects/:id', action: :destroy_prospect
+        post 'prospects/:id/retriage', action: :retriage
+        post 'prospects/:id/approve', action: :approve
+        post 'prospects/:id/skip', action: :skip
+        post 'prospects/:id/send_now', action: :send_now
+        post 'prospects/:id/mark_sent', action: :mark_sent
+      end
+
       get 'whatsapp_tracking/inboxes', to: 'whatsapp_tracking#inboxes'
       scope 'whatsapp_tracking/:inbox_id', controller: :whatsapp_tracking, as: :whatsapp_tracking do
         get :rules
