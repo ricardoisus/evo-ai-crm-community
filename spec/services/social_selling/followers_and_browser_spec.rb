@@ -238,15 +238,17 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
       stub_request(:get, %r{#{GRAPH}/17841\?.*fields=business_discovery}).to_return(json({ error: { message: 'not business' } }, 400))
     end
 
-    it 'business_discovery recusou -> lê pelo navegador (data: URL usada como vem) e registra o evento' do
-      pic = 'data:image/jpeg;base64,AAAA'
+    it 'business_discovery recusou -> lê pelo navegador (data: URL usada como vem, no mosaico) e registra o evento' do
+      pic = "data:image/png;base64,#{Base64.strict_encode64(Vips::Image.black(64, 64).add(120).cast(:uchar).pngsave_buffer)}"
       stub_request(:get, "#{GW}/profiles/ana.semijoias")
         .to_return(json({ username: 'ana.semijoias', name: 'Ana', biography: 'Engenheira', is_private: true,
                           profile_picture_url: pic, media: { data: [] }, read_at: noon.iso8601 }))
       expect(llm).to receive(:chat) do |messages, **|
         content = messages.last[:content]
         expect(content.first[:text]).to include('perfil fechado (privado)')
-        expect(content.last[:image_url][:url]).to eq(pic)
+        expect(content.size).to eq(2)
+        expect(content.last[:image_url][:url]).to start_with('data:image/jpeg;base64,')
+        expect(content.first[:text]).to include('mosaico com 1 quadro(s)', 'quadro 1 = foto de perfil')
         { 'classe' => 'inconclusivo', 'decisao' => 'abordar', 'motivo_decisao' => 'Engenheira' }
       end
       p = prospect

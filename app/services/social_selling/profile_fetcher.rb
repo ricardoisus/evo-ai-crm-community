@@ -58,12 +58,23 @@ class SocialSelling::ProfileFetcher
     nil
   end
 
-  # Foto de perfil + até MAX_GRID imagens do grid, como data URL (a CDN do Instagram expira e bloqueia o provedor).
+  # Foto de perfil + até MAX_GRID imagens do grid, como data URL (a CDN do Instagram expira e bloqueia o provedor),
+  # cada uma com a legenda do seu quadro no mosaico ('foto de perfil', 'post N' = N-ésimo post do mais recente).
   # O perfil lido pelo navegador (gateway) já traz data: URL: usada como vem.
-  def images(profile)
-    urls = [profile['profile_picture_url']] +
-           Array(profile.dig('media', 'data')).first(MAX_GRID).map { |m| m['thumbnail_url'] || m['media_url'] }
-    urls.compact_blank.filter_map { |url| data_url(url) }
+  def image_items(profile)
+    items = [{ caption: 'foto de perfil', url: profile['profile_picture_url'] }] +
+            Array(profile.dig('media', 'data')).first(MAX_GRID).each_with_index.map do |m, i|
+              { caption: "post #{i + 1}", url: m['thumbnail_url'] || m['media_url'] }
+            end
+    items.select { |item| item[:url].present? }.filter_map do |item|
+      url = data_url(item[:url])
+      item.merge(url: url) if url
+    end
+  end
+
+  # Todas as imagens do perfil num único JPEG (SocialSelling::ContactSheet); nil se nenhuma decodificar.
+  def contact_sheet(profile)
+    SocialSelling::ContactSheet.build(image_items(profile))
   end
 
   private
@@ -75,7 +86,7 @@ class SocialSelling::ProfileFetcher
     res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https', open_timeout: 5, read_timeout: 15) do |http|
       http.request(Net::HTTP::Get.new(uri))
     end
-    return unless res.is_a?(Net::HTTPSuccess) && res.body.bytesize < 1_500_000
+    return unless res.is_a?(Net::HTTPSuccess) && res.body.bytesize < 8_000_000
 
     "data:#{res['Content-Type'].presence || 'image/jpeg'};base64,#{Base64.strict_encode64(res.body)}"
   rescue StandardError

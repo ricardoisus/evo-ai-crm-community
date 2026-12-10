@@ -56,7 +56,8 @@ class SocialSelling::Triage
     viagem; bio bem escrita), mesmo sem marca visível: muita dona de marca de semijoias usa o perfil pessoal, e quem
     acabou de seguir a Incon tem interesse no tema. Nesse caso classe inconclusivo e a abordagem é a pergunta direta
     sobre revendedoras. Dúvida sem nenhum desses sinais = nao_abordar.
-    Imagens: avalie composição, fotografia, design e consistência (grid bem montado = cuidado com a marca, elogie com fato
+    Imagens: vêm num único mosaico (quadro 1 = foto de perfil, demais = posts em ordem; a legenda do texto diz qual
+    quadro é qual). Avalie composição, fotografia, design e consistência (grid bem montado = cuidado com a marca, elogie com fato
     concreto; grid fraco = marca iniciando).
   TXT
 
@@ -87,12 +88,13 @@ class SocialSelling::Triage
     end
 
     text = profile_text(profile, notes)
-    images = profile['erro'] ? [] : @fetcher.images(profile)
-    content = [{ type: 'text', text: text + (images.any? ? "\n(1ª imagem = foto de perfil; demais = grid, do mais recente)" : '') }] +
-              images.map { |url| { type: 'image_url', image_url: { url: url, detail: 'low' } } }
+    sheet = profile['erro'] ? nil : @fetcher.contact_sheet(profile)
+    content = [{ type: 'text', text: text + sheet_legend(sheet) }]
+    content << { type: 'image_url', image_url: { url: sheet.data_url, detail: 'high' } } if sheet
     result = SocialSelling::Llm.new(@setting).chat([{ role: 'system', content: PROMPT }, { role: 'user', content: content }],
                                                    schema: SCHEMA, name: 'triagem')
     base.merge(result).merge('sinais_texto' => SINAIS_REVENDA.select { |s| text.downcase.include?(s) })
+        .merge('mosaico' => sheet && { 'quadros' => sheet.captions.size, 'bytes' => sheet.bytesize }).compact
   end
 
   private
@@ -131,10 +133,23 @@ class SocialSelling::Triage
     }.compact
   end
 
+  # Explica o mosaico ao modelo: quais quadros existem e em que ordem (imagem que não decodificou fica de fora).
+  def sheet_legend(sheet)
+    return '' unless sheet
+
+    frames = sheet.captions.each_with_index.map { |caption, i| "quadro #{i + 1} = #{caption}" }.join('; ')
+    "\nA imagem anexada é UM mosaico com #{sheet.captions.size} quadro(s) numerado(s) no canto, em ordem de leitura " \
+      "(da esquerda para a direita, de cima para baixo): #{frames}. Os posts vão do mais recente ao mais antigo; " \
+      "'post N' corresponde à legenda 'post N' acima."
+  end
+
   def profile_text(profile, notes)
     lines = []
     unless profile['erro']
-      captions = Array(profile.dig('media', 'data')).map { |m| m['caption'].to_s.tr("\n", ' ').first(400) }.compact_blank
+      captions = Array(profile.dig('media', 'data')).each_with_index.filter_map do |m, i|
+        caption = m['caption'].to_s.tr("\n", ' ').first(400)
+        "post #{i + 1}: #{caption}" if caption.present?
+      end
       lines += ["nome: #{profile['name']}", "bio: #{profile['biography']}", "site: #{profile['website']}",
                 "seguidores: #{profile['followers_count']}"]
       lines << "categoria do perfil: #{profile['category']}" if profile['category'].present?
