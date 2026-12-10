@@ -24,8 +24,14 @@ class SocialSelling::LeadHandoff
   DISABLE_FALLBACK = 3.minutes
   LATE_EMAIL_WINDOW = 7.days
   STUCK_AFTER = 5.minutes
-  DELIVERY_RETRIES = [1.minute, 3.minutes].freeze
-  EMAIL_RETRIES = [1.minute, 5.minutes, 15.minutes].freeze
+  # Novas tentativas (etapa 11, 10/12/2026): ~30 min com espera crescente (1+2+4+8+15), porque os containers do Swarm às
+  # vezes travam no TLS com o n8n e Ricardo prefere aceitar a demora. Lead novo só repete quando é certo que a requisição
+  # não saiu (SocialSelling::LeadWebhook::Result#retryable); se saiu e a resposta se perdeu (#uncertain), não repete,
+  # para não criar dois negócios na Clint, e a nota pede conferência. Gravar o e-mail é seguro de repetir (mesmo valor
+  # no mesmo contato), então a atualização tardia insiste em qualquer falha, menos as definitivas (EMAIL_FINAL).
+  DELIVERY_RETRIES = [1.minute, 2.minutes, 4.minutes, 8.minutes, 15.minutes].freeze
+  EMAIL_RETRIES = DELIVERY_RETRIES
+  EMAIL_FINAL = %w[dados_invalidos varios_contatos nao_configurado sem_whatsapp].freeze
   EMAIL = /[A-Z0-9._%+\-]+@[A-Z0-9\-]+(?:\.[A-Z0-9\-]+)*\.[A-Z]{2,}/i
   FIELDS = %w[nome instagram segmento whatsapp email nota].freeze
   LIMITS = { 'nota' => 4000 }.freeze
@@ -117,6 +123,7 @@ class SocialSelling::LeadHandoff
       end
       claimed = st.merge('status' => 'enviando', 'claimed_at' => now.iso8601, 'attempts' => st['attempts'].to_i + 1,
                          'retry_at' => nil)
+      claimed['first_try_at'] ||= now.iso8601
       write!(claimed)
     end
     return unless claimed
@@ -161,13 +168,14 @@ class SocialSelling::LeadHandoff
       prefix = result.body['teste'] ? '[TESTE] ' : ''
       finish_email_update!(st, upd, 'atualizado',
                            "#{prefix}[IA] E-mail recebido depois do cadastro (#{upd['email']}) e atualizado no contato da Clint.")
-    elsif (wait = EMAIL_RETRIES[upd['tries'].to_i])
+    elsif EMAIL_FINAL.exclude?(result.code) && (wait = EMAIL_RETRIES[upd['tries'].to_i])
       write!(st.merge('email_update' => upd.merge('tries' => upd['tries'].to_i + 1, 'last_error' => result.code,
                                                   'next_try_at' => (now + wait).iso8601)))
+      log("email falhou #{result.code}; nova tentativa em #{wait.inspect}")
     else
-      finish_email_update!(st, upd, 'falhou',
+      finish_email_update!(st, upd.merge('last_error' => result.code), 'falhou',
                            "[IA] A pessoa mandou o e-mail #{upd['email']} depois do cadastro, mas a atualização na Clint " \
-                           "falhou (#{result.code}). Atualize o e-mail à mão.")
+                           "falhou (#{result.code}; #{upd['tries'].to_i + 1} tentativas). Atualize o e-mail à mão.")
     end
   end
 
@@ -313,17 +321,31 @@ class SocialSelling::LeadHandoff
   end
 
   def delivery_failed!(st, result)
-    wait = result.retryable ? DELIVERY_RETRIES[st['attempts'].to_i - 1] : nil
+    attempts = st['attempts'].to_i
+    wait = result.retryable ? DELIVERY_RETRIES[attempts - 1] : nil
     if wait
       write!(st.merge('last_error' => result.code, 'retry_at' => (now + wait).iso8601))
       SocialSelling::LeadJob.set(wait: wait).perform_later(conversation.id, 'retry')
-      log("falhou #{result.code}; nova tentativa")
-    else
-      write!(st.merge('status' => 'erro', 'last_error' => result.code, 'retry_at' => nil, 'watch' => false))
-      private_note("[IA] O lead desta conversa NÃO chegou ao time comercial (erro #{result.code}). A IA continua ligada. " \
-                   'Envie o contato ao SDR à mão.')
-      log("erro #{result.code}")
+      log("falhou #{result.code}; tentativa #{attempts}, próxima em #{wait.inspect}")
+      return
     end
+
+    write!(st.merge('status' => 'erro', 'last_error' => result.code, 'retry_at' => nil, 'watch' => false,
+                    'uncertain' => result.uncertain))
+    if result.uncertain
+      private_note("[IA] O envio do lead desta conversa ao time comercial ficou sem confirmação (#{result.code}): ele pode " \
+                   'ter chegado. Confira na Clint se o contato chegou antes de enviar à mão. A IA continua ligada.')
+    else
+      tries = attempts > 1 ? " depois de #{attempts} tentativas em #{elapsed_since_first(st)}" : ''
+      private_note("[IA] O lead desta conversa NÃO chegou ao time comercial (erro #{result.code}#{tries}). " \
+                   'A IA continua ligada. Envie o contato ao SDR à mão.')
+    end
+    log("erro #{result.code}#{' (incerto)' if result.uncertain} após #{attempts} tentativa(s)")
+  end
+
+  def elapsed_since_first(st)
+    first = Time.zone.parse(st['first_try_at'].to_s)
+    first ? "#{((now - first) / 60).round} min" : 'cerca de 30 min'
   end
 
   def stuck!(st)
