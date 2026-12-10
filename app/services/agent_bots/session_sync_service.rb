@@ -211,7 +211,7 @@ module AgentBots
     end
 
     def make_request(method, endpoint, body = nil, headers: nil)
-      base_url = ENV.fetch('EVO_AI_PROCESSOR_URL', 'http://localhost:8000')
+      base_url = processor_base_url
       url = "#{base_url}#{endpoint}"
 
       request_headers = headers || build_headers
@@ -245,6 +245,21 @@ module AgentBots
       Rails.logger.debug "[SessionSync] Response body: #{response.body}" if response.body.present?
 
       response
+    end
+
+    # Processor do próprio agente (origem do outgoing_url, ex.: http://evo_processor:8000) quando EVO_AI_PROCESSOR_URL
+    # não está definido. Em produção (10/12/2026) a env não existia e todo evento ia para localhost:8000 (conexão
+    # recusada): mensagens de humanos/automação e histórico importado nunca chegavam à sessão do agente.
+    def processor_base_url
+      env = ENV.fetch('EVO_AI_PROCESSOR_URL', '').strip
+      return env.chomp('/') if env.present?
+
+      uri = URI.parse(@agent_bot&.outgoing_url.to_s)
+      return "#{uri.scheme}://#{uri.host}:#{uri.port}" if uri.is_a?(URI::HTTP) && uri.host.present?
+
+      'http://localhost:8000'
+    rescue URI::InvalidURIError
+      'http://localhost:8000'
     end
 
     def build_session_metadata
