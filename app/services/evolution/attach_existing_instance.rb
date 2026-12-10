@@ -15,18 +15,27 @@ class Evolution::AttachExistingInstance
     )
   end
 
-  def perform
+  # An administrative migration can stage the box before the old consumer is
+  # stopped. The complete previous subscription is checked again at cutover.
+  def stage(previous_webhook: nil)
     validate_input!
     remote = find_remote_instance!
     current = @client.webhook(@instance)
-    prepare_local_channel(remote, current)
+    prepare_local_channel(remote, current, previous_webhook)
+    @channel.inbox
+  end
+
+  def perform(previous_webhook: nil)
+    stage(previous_webhook: previous_webhook)
     expected = webhook_config
     current = @client.webhook(@instance) # Recheck ownership immediately before the sole remote write.
-    raise Conflict, 'Webhook ocupado ou alterado; reconciliação necessária' if current.present? && !same_webhook?(current, expected)
+    replace_previous = previous_webhook.present? && current == previous_webhook
+    raise Conflict, 'Assinatura anterior divergente' if previous_webhook.present? && !replace_previous && !same_webhook?(current, expected)
+    raise Conflict, 'Webhook ocupado ou alterado; reconciliação necessária' if current.present? && !replace_previous && !same_webhook?(current, expected)
 
     # Persist local identity before enabling the callback. Ambiguous HTTP failures
     # keep this box for GET reconciliation; never delete the box or the instance.
-    @client.set_webhook(@instance, expected) if current.blank?
+    @client.set_webhook(@instance, expected) if current.blank? || replace_previous
     raise Conflict, 'Webhook não confirmado; reconciliação necessária' unless same_webhook?(@client.webhook(@instance), expected)
 
     @channel.update!(provider_config: @channel.provider_config.merge('attachment_state' => 'active'))
@@ -69,14 +78,14 @@ class Evolution::AttachExistingInstance
     remote
   end
 
-  def prepare_local_channel(remote, current)
+  def prepare_local_channel(remote, current, previous_webhook)
     Channel::Whatsapp.transaction do
       Channel::Whatsapp.connection.execute('SELECT pg_advisory_xact_lock(80731108)')
       @channel = Channel::Whatsapp.where(provider: 'evolution').find_by("provider_config ->> 'instance_name' = ?", @instance)
       if @channel
         raise Conflict, 'Nome ou número já vinculado' unless owned_local_channel?(remote)
       else
-        raise Conflict, 'Webhook ocupado; nenhuma configuração foi alterada' if current.present?
+        raise Conflict, 'Webhook ocupado; nenhuma configuração foi alterada' if current.present? && current != previous_webhook
         raise Conflict, 'Nome ou número já vinculado' if collision?
 
         create_local_channel(remote)
