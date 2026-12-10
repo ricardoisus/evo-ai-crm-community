@@ -106,6 +106,7 @@ class Messages::Instagram::BaseMessageBuilder < Messages::Messenger::MessageBuil
     attachments.each do |attachment|
       process_attachment(attachment)
     end
+    @message
   end
 
   def save_story_id

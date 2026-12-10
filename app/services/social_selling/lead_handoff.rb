@@ -33,7 +33,9 @@ class SocialSelling::LeadHandoff
   EMAIL_RETRIES = DELIVERY_RETRIES
   EMAIL_FINAL = %w[dados_invalidos varios_contatos nao_configurado sem_whatsapp].freeze
   EMAIL = /[A-Z0-9._%+\-]+@[A-Z0-9\-]+(?:\.[A-Z0-9\-]+)*\.[A-Z]{2,}/i
-  FIELDS = %w[nome instagram segmento whatsapp email nota].freeze
+  # Respostas do diagnóstico pelo Direct (comentário "venda/vendas"; SocialSelling::Diagnostic::ANSWER_FIELDS): o rótulo do
+  # botão escolhido, convertido no valor do Form2026_017 ao montar o POST.
+  FIELDS = (%w[nome instagram segmento whatsapp email nota] + SocialSelling::Diagnostic::ANSWER_FIELDS).freeze
   LIMITS = { 'nota' => 4000 }.freeze
   ZONE = 'America/Sao_Paulo'.freeze
 
@@ -80,6 +82,15 @@ class SocialSelling::LeadHandoff
       if merged['whatsapp'].blank? && merged['email'].blank?
         reply = { ok: false, status: 'sem_contato', instrucao: 'Peça o WhatsApp com DDD antes de chamar enviar_lead.' }
         next
+      end
+
+      if SocialSelling::Diagnostic.active?(conversation)
+        missing = SocialSelling::Diagnostic.missing_fields(merged)
+        if missing.any?
+          reply = { ok: false, status: 'diagnostico_incompleto', campos: missing,
+                    instrucao: 'Complete as perguntas pendentes. Chame enviar_lead com todos os dados e os rótulos do roteiro.' }
+          next
+        end
       end
 
       first = st['registered_at'].blank?
@@ -240,7 +251,8 @@ class SocialSelling::LeadHandoff
   def sanitize(raw)
     raw = raw.to_unsafe_h if raw.respond_to?(:to_unsafe_h)
     raw = raw.to_h.stringify_keys
-    FIELDS.each_with_object({}) do |k, out|
+    allowed = SocialSelling::Diagnostic.active?(conversation) ? FIELDS : FIELDS - SocialSelling::Diagnostic::ANSWER_FIELDS
+    allowed.each_with_object({}) do |k, out|
       v = raw[k].to_s.strip
       next if v.blank? || %w[null none nil undefined -].include?(v.downcase)
 
@@ -261,7 +273,8 @@ class SocialSelling::LeadHandoff
 
   def username
     @username ||= begin
-      name = conversation.contact&.additional_attributes&.dig('social_instagram_user_name').presence
+      name = SocialSelling::Diagnostic.state(conversation)['username'].presence
+      name ||= conversation.contact&.additional_attributes&.dig('social_instagram_user_name').presence
       name ||= SocialSellingProspect.where(inbox_id: conversation.inbox_id, conversation_id: conversation.id).pick(:username)
       SocialSellingProspect.normalize(name) if name.present?
     end
@@ -280,11 +293,19 @@ class SocialSelling::LeadHandoff
   def lead_payload(st)
     f = st['fields'] || {}
     nota = f['nota'].to_s.strip
-    origem = "Origem: Instagram Social Selling#{" (@#{username})" if username}"
+    diagnostic = SocialSelling::Diagnostic.active?(conversation)
+    origem = if diagnostic
+               SocialSelling::Diagnostic.origin_line(conversation, username)
+             else
+               "Origem: Instagram Social Selling#{" (@#{username})" if username}"
+             end
     nota = [origem, nota].compact_blank.join("\n") unless nota.match?(/\A\s*Origem\s*:/i)
-    { nome: f['nome'], instagram: f['instagram'].presence || (username && "@#{username}"), segmento: f['segmento'],
-      whatsapp: f['whatsapp'], email: f['email'], nota: nota.first(4000), conversation_id: conversation.id,
-      teste: test_mode? || nil }
+    payload = { nome: f['nome'], instagram: f['instagram'].presence || (username && "@#{username}"), segmento: f['segmento'],
+                whatsapp: f['whatsapp'], email: f['email'], nota: nota.first(4000), conversation_id: conversation.id,
+                teste: test_mode? || nil }
+    # Comentário "venda/vendas": origem própria e respostas no formato do Form2026_017 (o n8n calcula A/B/C/D).
+    payload.merge!(SocialSelling::Diagnostic.lead_extras(conversation, f)) if diagnostic
+    payload
   end
 
   def email_in_conversation(since)

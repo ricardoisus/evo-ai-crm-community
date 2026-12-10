@@ -15,6 +15,7 @@ module SocialSelling::ExistingConversation
 
   def source(setting, prospect)
     username = SocialSellingProspect.normalize(prospect.username)
+    return :diagnostic if diagnostic_invitation?(setting, prospect)
     return :direct if SocialSellingDirectThread.exists?(inbox_id: setting.inbox_id, username: username)
 
     contact = prospect.contact || SocialSelling::Sender.find_contact(setting.inbox, username)
@@ -25,7 +26,17 @@ module SocialSelling::ExistingConversation
                           message_type: %i[incoming outgoing]).exists?
   end
 
-  # Marca se tiver conversa. Retorna a origem (:direct/:evo) ou nil. Não mexe em quem já foi abordado.
+  def diagnostic_invitation?(setting, prospect, include_in_flight: false)
+    statuses = SocialSellingCommentEvent::REPLIED
+    statuses = statuses - ['enviando'] unless include_in_flight
+    events = SocialSellingCommentEvent.where(inbox_id: setting.inbox_id, status: statuses)
+    by_username = events.where(username: prospect.username)
+    igsid = prospect.contact&.contact_inboxes&.find_by(inbox_id: setting.inbox_id)&.source_id
+    by_username = by_username.or(events.where(igsid: igsid)) if igsid.present?
+    by_username.exists?
+  end
+
+  # Marca se tiver conversa. Retorna a origem da conversa ou nil. Não mexe em quem já foi abordado.
   def check!(setting, prospect, sender: nil)
     return if prospect.approached_at.present? || !MARKABLE.include?(prospect.status)
 
@@ -38,7 +49,11 @@ module SocialSelling::ExistingConversation
     (sender || SocialSelling::Sender.new(setting)).link(prospect)
     prospect.status = STATUS
     prospect.error_code = nil
-    where = src == :direct ? 'Já tem conversa no Direct do Instagram' : 'Já tem mensagens na Evo'
+    where = {
+      direct: 'Já tem conversa no Direct do Instagram',
+      evo: 'Já tem mensagens na Evo',
+      diagnostic: 'Já tem convite para o diagnóstico no Direct'
+    }.fetch(src)
     prospect.add_event(STATUS, "#{where}: nenhuma primeira mensagem; a conversa segue com o histórico")
     prospect.save!
   end

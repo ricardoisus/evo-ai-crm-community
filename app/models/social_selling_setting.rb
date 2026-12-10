@@ -36,6 +36,19 @@ class SocialSellingSetting < ApplicationRecord
     # Cadastro do lead pelo agente (SocialSelling::LeadHandoff): contas de teste cujo lead vai ao n8n com teste: true
     # (o n8n devolve o que faria e não envia nada à Clint/SDR).
     'lead_test_usernames' => [],
+    # Comentário "venda/vendas" -> resposta privada com botão -> diagnóstico pelo Direct (SocialSelling::CommentTrigger,
+    # aprovado por Ricardo em 10/12/2026). DESLIGADO por padrão.
+    'comment_trigger_enabled' => false,
+    'comment_keywords' => %w[venda vendas],
+    'comment_public_reply_enabled' => true,
+    'comment_public_replies' => ['Te chamei no Direct! 💬', 'Acabei de te mandar uma mensagem no Direct 😉',
+                                 'Olha seu Direct, já te chamei por lá!'],
+    'comment_private_reply' => "Oi{nome}! Vi seu comentário 😊\n\nPara liberar seu diagnóstico gratuito, vou te fazer " \
+                               'algumas perguntas rápidas.',
+    # Botões do Instagram aceitam no máximo 20 caracteres ("Liberar meu diagnóstico" tem 23).
+    'comment_button_title' => 'Liberar diagnóstico',
+    'diagnostic_reminder_hours' => 2,
+    'diagnostic_reminder_text' => 'Ficou faltando pouco para liberar seu diagnóstico 🙂',
     'followup_messages' => {
       '1' => "Retomando por aqui{nome}.\n\nEu pergunto porque a Incon ajuda marcas a atrair e ativar revendedoras em consignação.\n\n" \
              'Hoje você trabalha com revendedoras?',
@@ -49,7 +62,9 @@ class SocialSellingSetting < ApplicationRecord
                 max_followups opening_interval_min followup_interval_min followup_messages ig_business_id model
                 pipeline_id stage_ids notify_user_ids follower_sync_enabled follower_sync_minutes
                 follower_full_read_hours exclude_usernames browser_openings_per_day remote_login_url
-                direct_sync_enabled direct_sync_hours history_import_enabled lead_test_usernames].freeze
+                direct_sync_enabled direct_sync_hours history_import_enabled lead_test_usernames
+                comment_trigger_enabled comment_keywords comment_public_reply_enabled comment_public_replies
+                comment_private_reply comment_button_title diagnostic_reminder_hours diagnostic_reminder_text].freeze
   COUNTER_KEYS = %w[day openings followups browser_openings consecutive_errors].freeze
 
   belongs_to :inbox
@@ -209,8 +224,23 @@ class SocialSellingSetting < ApplicationRecord
       a, b = Array(c[k]).map(&:to_f)
       errors.add(:config, "#{k} inválido") unless a && b && a.positive? && b >= a && b <= 120
     end
+    validate_comment_config(c)
     c['followup_messages'].each_value do |text|
       errors.add(:config, 'texto de follow-up vazio ou longo demais') if text.to_s.strip.empty? || text.to_s.length > 600
     end
+  end
+
+  def validate_comment_config(c)
+    keywords = c['comment_keywords']
+    errors.add(:config, 'palavras do comentário inválidas') unless keywords.is_a?(Array) && keywords.size.between?(1, 20) &&
+                                                                  keywords.all? { |k| k.to_s.strip.length.between?(2, 40) }
+    replies = c['comment_public_replies']
+    errors.add(:config, 'respostas públicas inválidas') unless replies.is_a?(Array) && replies.size <= 10 &&
+                                                              replies.all? { |r| r.to_s.strip.length.between?(1, 300) }
+    errors.add(:config, 'liste ao menos uma resposta pública') if c['comment_public_reply_enabled'] == true && replies.blank?
+    errors.add(:config, 'resposta privada vazia ou longa demais') unless c['comment_private_reply'].to_s.strip.length.between?(1, 900)
+    errors.add(:config, 'texto do botão deve ter de 1 a 20 caracteres') unless c['comment_button_title'].to_s.strip.length.between?(1, 20)
+    errors.add(:config, 'espera do lembrete inválida') unless c['diagnostic_reminder_hours'].to_f.between?(0.5, 23)
+    errors.add(:config, 'lembrete vazio ou longo demais') unless c['diagnostic_reminder_text'].to_s.strip.length.between?(1, 600)
   end
 end

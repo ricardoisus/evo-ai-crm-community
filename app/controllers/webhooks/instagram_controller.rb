@@ -1,3 +1,6 @@
+require 'active_support/security_utils'
+require 'openssl'
+
 class Webhooks::InstagramController < ActionController::API
   include MetaTokenVerifyConcern
   before_action :receive_amh, only: :events
@@ -26,7 +29,12 @@ class Webhooks::InstagramController < ActionController::API
         end
       end
 
-      ::Webhooks::InstagramEventsJob.perform_later(params.to_unsafe_hash[:entry])
+      entries = params.to_unsafe_hash[:entry]
+      if signed_instagram_delivery?
+        ::Webhooks::InstagramEventsJob.perform_later(entries, verified_meta: true)
+      else
+        ::Webhooks::InstagramEventsJob.perform_later(entries)
+      end
       render json: :ok
     else
       Rails.logger.warn("Message is not received from the instagram webhook event: #{params['object']}")
@@ -35,6 +43,17 @@ class Webhooks::InstagramController < ActionController::API
   end
 
   private
+
+  def signed_instagram_delivery?
+    signature = request.headers['X-Hub-Signature-256'].to_s
+    return false if request.query_parameters.key?('entry') || !signature.match?(/\Asha256=[0-9a-f]{64}\z/)
+
+    secret = GlobalConfigService.load('INSTAGRAM_APP_SECRET', '').to_s
+    return false if secret.blank?
+
+    expected = "sha256=#{OpenSSL::HMAC.hexdigest('SHA256', secret, request.raw_post)}"
+    ActiveSupport::SecurityUtils.secure_compare(expected, signature)
+  end
 
   def receive_amh
     if ENV.fetch('INSTAGRAM_AMH_PROFESSIONAL_ACCOUNT_ID', '').present? && request.query_parameters.key?('entry')

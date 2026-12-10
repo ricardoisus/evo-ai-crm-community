@@ -35,6 +35,11 @@ class Instagram::BaseSendService < Base::SendOnChannelService
         text: strip_html_tags(message.content)
       }
     }
+    # Botões de resposta rápida do diagnóstico pelo Direct (SocialSelling::Diagnostic): vão junto do texto.
+    quick_replies = message.content_attributes.to_h.with_indifferent_access[:quick_replies]
+    if quick_replies.present? && message.sender.is_a?(AgentBot) && SocialSelling::Diagnostic.active?(message.conversation)
+      params[:message][:quick_replies] = SocialSelling::Diagnostic.quick_replies_param(quick_replies)
+    end
 
     merge_human_agent_tag(params)
   end

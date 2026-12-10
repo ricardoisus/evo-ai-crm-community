@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_10_230000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_10_233000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1584,6 +1584,31 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_10_230000) do
     t.datetime "updated_at", null: false
     t.datetime "onboarding_pushed_at"
     t.index ["user_id"], name: "index_setup_survey_responses_on_user_id", unique: true
+  end
+
+  create_table "social_selling_comment_events", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "inbox_id", null: false
+    t.string "comment_id", null: false
+    t.string "igsid", null: false
+    t.string "username"
+    t.string "media_id"
+    t.string "ad_id"
+    t.string "parent_id"
+    t.text "text"
+    t.datetime "commented_at"
+    t.string "status", default: "recebido", null: false
+    t.string "reason"
+    t.text "private_reply_text"
+    t.string "private_reply_message_id"
+    t.datetime "private_reply_at"
+    t.string "public_reply_state"
+    t.string "public_reply_text"
+    t.uuid "conversation_id"
+    t.datetime "started_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["inbox_id", "comment_id"], name: "index_social_selling_comment_events_on_inbox_id_and_comment_id", unique: true
+    t.index ["inbox_id", "igsid"], name: "index_social_selling_comment_events_on_inbox_id_and_igsid"
   end
 
   create_table "social_selling_direct_threads", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
