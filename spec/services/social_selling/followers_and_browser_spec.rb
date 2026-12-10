@@ -109,6 +109,30 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
       expect { gateway.followers }.to raise_error(SocialSelling::Gateway::Error, 'nao_autorizado')
       expect(io.string).not_to include('segredo-do-gateway')
     end
+
+    # Produção, 10/12/2026: a conexão do Postgres parada durante o GET /followers (~1 min) caía e a gravação seguinte
+    # falhava com ConnectionFailed. Fora de transação a conexão volta ao pool antes da espera; dentro, nunca.
+    context 'com a conexão do banco durante a espera pelo gateway' do
+      let(:pool) { ActiveRecord::Base.connection_pool }
+
+      before do
+        setting # cria antes de observar o pool
+        stub_request(:get, "#{GW}/followers").to_return(json({ count: 0, complete: true, followers: [] }))
+      end
+
+      it 'fora de transação devolve a conexão ao pool antes do pedido' do
+        allow(pool.connection).to receive(:transaction_open?).and_return(false)
+        expect(pool).to receive(:release_connection).once.ordered
+        expect(Net::HTTP).to receive(:start).once.ordered.and_call_original
+        expect(gateway.followers['complete']).to be(true)
+      end
+
+      it 'dentro de transação mantém a conexão' do
+        allow(pool.connection).to receive(:transaction_open?).and_return(true)
+        expect(pool).not_to receive(:release_connection)
+        expect(gateway.followers['complete']).to be(true)
+      end
+    end
   end
 
   describe SocialSelling::FollowerSync do

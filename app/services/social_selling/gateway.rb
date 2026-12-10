@@ -125,6 +125,7 @@ class SocialSelling::Gateway
       req['Content-Type'] = 'application/json'
       req.body = body.to_json
     end
+    release_db_connection
     res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: OPEN_TIMEOUT,
                                               read_timeout: read_timeout) { |http| http.request(req) }
     handle(res, verb)
@@ -133,6 +134,17 @@ class SocialSelling::Gateway
   rescue Net::ReadTimeout, Errno::ECONNRESET, EOFError => e
     code = "sem_resposta_#{e.class.name.demodulize.underscore}"
     raise(verb == :post ? Uncertain.new(code) : Unavailable.new(code))
+  end
+
+  # Produção, 10/12/2026: o GET /followers leva ~1 min e a conexão do Postgres parada esse tempo caía
+  # (PQconsumeInput() SSL SYSCALL error: EOF) na primeira gravação depois da resposta. Fora de transação, devolve a
+  # conexão ao pool antes de esperar o gateway: no próximo uso o Rails a confere (verify!) e reconecta se caiu.
+  def release_db_connection
+    pool = ActiveRecord::Base.connection_pool
+    return unless pool.active_connection?
+    return if pool.connection.transaction_open?
+
+    pool.release_connection
   end
 
   def handle(res, verb)
