@@ -54,6 +54,7 @@ class AgentBots::PacedReplyJob < ApplicationJob
       self.class.perform_later(conversation_id, agent_bot_id, parts, index + 1, key, received_at.iso8601(3))
     else
       SocialSelling::LeadHandoff.after_bot_reply(conversation.reload)
+      SocialSelling::Diagnostic.after_bot_reply(conversation)
     end
   end
 

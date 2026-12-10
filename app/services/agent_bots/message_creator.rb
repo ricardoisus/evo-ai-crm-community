@@ -17,7 +17,17 @@ class AgentBots::MessageCreator
     end
 
     media = Array(media)
-    return if content.blank? && media.blank?
+    local_images = []
+    if SocialSelling::Diagnostic.markup?(content)
+      # Diagnóstico pelo Direct: [opções: ...] vira botões de resposta rápida e [imagem: ...] vira anexo.
+      parsed = SocialSelling::Diagnostic.parse(content)
+      content = parsed[:text]
+      local_images = parsed[:images]
+      if parsed[:quick_replies].any?
+        content_attributes = (content_attributes || {}).merge('quick_replies' => parsed[:quick_replies])
+      end
+    end
+    return if content.blank? && media.blank? && local_images.blank?
 
     # If force is true, skip eligibility check (e.g., for final response after transfer)
     unless force
@@ -31,7 +41,8 @@ class AgentBots::MessageCreator
     end
 
     Rails.logger.info "[AgentBot HTTP] Creating bot reply in conversation #{conversation.id} (#{media.size} media)"
-    create_message_with_fallback(content, conversation, content_type: content_type, content_attributes: content_attributes, media: media)
+    create_message_with_fallback(content, conversation, content_type: content_type, content_attributes: content_attributes,
+                                 media: media, local_images: local_images)
   end
 
   private
@@ -81,18 +92,19 @@ class AgentBots::MessageCreator
     eligible
   end
 
-  def create_message_with_fallback(content, conversation, content_type:, content_attributes:, media: [])
-    create_direct_message(content, conversation, content_type: content_type, content_attributes: content_attributes, media: media)
+  def create_message_with_fallback(content, conversation, content_type:, content_attributes:, media: [], local_images: [])
+    create_direct_message(content, conversation, content_type: content_type, content_attributes: content_attributes, media: media,
+                                                 local_images: local_images)
   rescue StandardError => e
     log_creation_error(e)
     # The builder fallback does not support media attachments; media-only replies
     # would be lost there, so only fall back for text-only replies.
-    return nil if media.present?
+    return nil if media.present? || local_images.present?
 
     create_message_with_builder(content, conversation, content_type: content_type, content_attributes: content_attributes)
   end
 
-  def create_direct_message(content, conversation, content_type:, content_attributes:, media: [])
+  def create_direct_message(content, conversation, content_type:, content_attributes:, media: [], local_images: [])
     message_attributes = {
       inbox: conversation.inbox,
       conversation: conversation,
@@ -122,6 +134,7 @@ class AgentBots::MessageCreator
     # and Message#send_reply for why post-save attaching loses the media.
     message = Message.new(message_attributes)
     AgentBots::RemoteMediaAttacher.build_attachments(message, media) if media.present?
+    SocialSelling::Diagnostic.attach_images(message, local_images) if local_images.present?
     message.save!
 
     Rails.logger.info "[AgentBot HTTP] Successfully created message #{message.id}"
