@@ -28,7 +28,7 @@ class SocialSelling::OpeningWriter
     2.times do
       text = clean(SocialSelling::Llm.new(@setting).chat(
                      [{ role: 'system', content: PROMPT },
-                      { role: 'user', content: "Origem: #{prospect.origin}\nPrimeiro nome: #{prospect.first_name || '(desconhecido)'}\n" \
+                      { role: 'user', content: "Origem: #{self.class.welcome?(prospect) ? 'novo_seguidor' : prospect.origin}\nPrimeiro nome: #{prospect.first_name || '(desconhecido)'}\n" \
                                                "Perfil: #{ficha.to_json}#{feedback}" }]
                    ))
       reason = self.class.invalid_reason(text)
@@ -44,8 +44,13 @@ class SocialSelling::OpeningWriter
   def self.default_text(prospect)
     name = prospect.first_name
     greeting = name ? "Oi, #{name}!" : 'Oi!'
-    welcome = prospect.origin == 'novo_seguidor' ? 'Vi que você chegou por aqui, que bom ter você com a gente!' : 'Aqui é da Incon.'
+    welcome = welcome?(prospect) ? 'Vi que você chegou por aqui, que bom ter você com a gente!' : 'Aqui é da Incon.'
     "#{greeting}\n\n#{welcome}\n\n#{QUESTION}"
+  end
+
+  # Teste = simulação de novo seguidor: mesmas boas-vindas.
+  def self.welcome?(prospect)
+    %w[novo_seguidor teste].include?(prospect.origin)
   end
 
   # nil = válida; senão o motivo (mesmas regras do validador do ciclo, ajustadas às boas-vindas).
