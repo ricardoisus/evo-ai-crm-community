@@ -93,6 +93,15 @@ RSpec.describe SocialSelling::CommentTrigger do
       expect(SocialSellingCommentEvent.count).to eq(0)
     end
 
+    it 'com lista de teste, só responde as contas dela' do
+      box
+      setting.update!(config: setting.config.merge('comment_only_usernames' => ['@oricardohenrique_']))
+      described_class.ingest(comment)
+      expect(SocialSellingCommentEvent.count).to eq(0)
+      described_class.ingest(comment(id: '1804', from_id: '556', username: 'oricardohenrique_'))
+      expect(SocialSellingCommentEvent.pluck(:username)).to eq(['oricardohenrique_'])
+    end
+
     context 'com o gatilho desligado (padrão)' do
       let(:enabled) { false }
 
