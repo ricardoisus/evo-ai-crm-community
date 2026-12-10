@@ -3,7 +3,11 @@
 class Automation < ApplicationRecord
   STATUSES = %w[draft test active paused].freeze
   TRIGGER_KINDS = %w[ad first_message keyword].freeze
-  ACTION_TYPES = %w[move_to_stage add_labels cra_qualified handoff_human handoff_ai].freeze
+  ACTION_TYPES = %w[move_to_stage add_labels cra_qualified handoff_human handoff_ai webhook].freeze
+  SETTING_KEYS = %w[reminders invalid_reply_text invalid_max human_keywords human_reply_text new_click_restarts
+                    idle_expiry].freeze
+  REMINDERS_MAX = 5
+  TEXT_MAX = 1024
   DESCRIPTION_MAX = 72
 
   belongs_to :inbox
@@ -12,6 +16,42 @@ class Automation < ApplicationRecord
   validates :name, presence: true
   validates :status, inclusion: { in: STATUSES }
   validate :trigger_kind_valid
+  validate :settings_valid
+
+  # --- Flow settings (all optional; empty keeps the original behaviour) ----
+
+  def setting(key)
+    (settings || {})[key.to_s]
+  end
+
+  # [[seconds_after_last_answer, text], ...] in order.
+  def reminders
+    Array(setting('reminders')).map { |r| [r['after_seconds'].to_i, r['text'].to_s] }
+  end
+
+  def invalid_reply_text
+    setting('invalid_reply_text').to_s.strip.presence
+  end
+
+  def invalid_max
+    setting('invalid_max').present? ? setting('invalid_max').to_i.clamp(1, 10) : 3
+  end
+
+  def human_keywords
+    Array(setting('human_keywords')).map { |k| I18n.transliterate(k.to_s.downcase).squish }.reject(&:blank?)
+  end
+
+  def human_reply_text
+    setting('human_reply_text').to_s.strip.presence
+  end
+
+  def new_click_restarts?
+    setting('new_click_restarts') == true
+  end
+
+  def idle_expiry?
+    setting('idle_expiry') == true
+  end
 
   def activate!(now = Time.current)
     change_status!('active', now)
@@ -84,6 +124,32 @@ class Automation < ApplicationRecord
 
     errors.add(:actions, "#{outcome}: move_to_stage needs stage_id") if type == 'move_to_stage' && action['stage_id'].blank?
     errors.add(:actions, "#{outcome}: add_labels needs labels list") if type == 'add_labels' && !(action['labels'].is_a?(Array) && action['labels'].any?)
+    errors.add(:actions, "#{outcome}: webhook needs an https url") if type == 'webhook' && !action['url'].to_s.match?(%r{\Ahttps://\S+\z})
+  end
+
+  def settings_valid # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+    return errors.add(:settings, 'must be a hash') unless settings.is_a?(Hash)
+
+    unknown = settings.keys - SETTING_KEYS
+    errors.add(:settings, "unknown keys: #{unknown.join(', ')}") if unknown.any?
+    list = settings['reminders']
+    if list.present?
+      if !list.is_a?(Array) || list.size > REMINDERS_MAX
+        errors.add(:settings, "reminders: up to #{REMINDERS_MAX}")
+      else
+        list.each do |r|
+          ok = r.is_a?(Hash) && r['after_seconds'].to_i >= 60 && r['text'].to_s.strip.present? && r['text'].to_s.length <= TEXT_MAX
+          errors.add(:settings, 'reminders: each needs after_seconds >= 60 and a text') unless ok
+        end
+        times = list.map { |r| r.is_a?(Hash) ? r['after_seconds'].to_i : 0 }
+        errors.add(:settings, 'reminders: times must increase') unless times == times.sort && times.uniq.size == times.size
+      end
+    end
+    %w[invalid_reply_text human_reply_text].each do |key|
+      errors.add(:settings, "#{key}: max #{TEXT_MAX}") if settings[key].to_s.length > TEXT_MAX
+    end
+    errors.add(:settings, 'invalid_max: 1 to 10') if settings['invalid_max'].present? && !settings['invalid_max'].to_i.between?(1, 10)
+    errors.add(:settings, 'human_keywords must be a list') if settings.key?('human_keywords') && !settings['human_keywords'].is_a?(Array)
   end
 
   def trigger_kind_valid

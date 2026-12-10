@@ -19,6 +19,7 @@ module Automations
         'typebot_public_id' => automation.typebot_public_id, 'actions' => automation.actions,
         'wait_seconds' => automation.wait_seconds, 'expiry_seconds' => automation.expiry_seconds,
         'ai_handoff' => automation.ai_handoff, 'test_numbers' => automation.test_numbers,
+        'settings' => automation.settings || {},
         'status' => automation.status, 'activated_at' => automation.activated_at&.utc&.iso8601,
         'lock_version' => automation.lock_version, 'overlap' => overlap, 'stats' => stats,
         'locked_fields' => automation.status == 'active' ? LOCKED_WHEN_ACTIVE : []

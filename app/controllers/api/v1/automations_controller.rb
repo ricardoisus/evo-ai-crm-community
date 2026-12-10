@@ -105,7 +105,7 @@ class Api::V1::AutomationsController < Api::V1::BaseController
   end
 
   def duplicate
-    copy = Automation.create!(@automation.attributes.slice(*EDITABLE, 'trigger', 'actions', 'test_numbers')
+    copy = Automation.create!(@automation.attributes.slice(*EDITABLE, 'trigger', 'actions', 'test_numbers', 'settings')
                                 .merge('name' => "#{@automation.name} (cópia)", 'status' => 'draft'))
     success_response(data: present_one(copy), status: :created)
   end
@@ -151,12 +151,27 @@ class Api::V1::AutomationsController < Api::V1::BaseController
   def shape_params
     out = {}
     out['trigger'] = params[:trigger].permit(:kind, keywords: []).to_h if params[:trigger].respond_to?(:permit)
+    out['settings'] = settings_param if params[:settings].respond_to?(:to_unsafe_h)
     out['test_numbers'] = Array(params[:test_numbers]).map { |n| n.to_s.gsub(/\D/, '') }.reject(&:blank?).uniq if params.key?(:test_numbers)
     if params[:actions].respond_to?(:to_unsafe_h)
       actions = params[:actions].to_unsafe_h
       out['actions'] = actions if actions.values.all? { |list| list.is_a?(Array) && list.all?(Hash) }
     end
     out
+  end
+
+  # Validated by Automation#settings_valid (unknown keys are refused there).
+  def settings_param
+    raw = params[:settings].to_unsafe_h
+    if raw.key?('reminders')
+      raw['reminders'] = Array(raw['reminders']).map do |r|
+        r.respond_to?(:to_h) ? { 'after_seconds' => r.to_h['after_seconds'].to_i, 'text' => r.to_h['text'].to_s } : r
+      end
+    end
+    raw['invalid_max'] = raw['invalid_max'].to_i if raw['invalid_max'].present?
+    raw['human_keywords'] = Array(raw['human_keywords']).map(&:to_s) if raw.key?('human_keywords')
+    %w[new_click_restarts idle_expiry].each { |k| raw[k] = ActiveModel::Type::Boolean.new.cast(raw[k]) == true if raw.key?(k) }
+    raw.reject { |_k, v| v.nil? || v == '' || v == [] }
   end
 
   def valid_inbox?(id)

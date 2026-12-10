@@ -23,10 +23,11 @@ module LeadAutomations
       end
       scoped = CraAcquisition.rule_for(inbox)
       signal = CraSignalExtractor.call(raw, inbox: inbox, params: params) if scoped && CraAcquisition.enabled?
+      extra = signal.is_a?(Hash) ? (signal.delete(:message_extra) || {}) : {}
       Message.transaction do
         if signal
           message.content_attributes = message.content_attributes.merge('lead_acquisition' => {
-            'source' => signal[:source], 'occurred_at' => signal[:occurred_at].iso8601(6), **signal[:signal]
+            'source' => signal[:source], 'occurred_at' => signal[:occurred_at].iso8601(6), **extra, **signal[:signal]
           })
         end
         message.save!

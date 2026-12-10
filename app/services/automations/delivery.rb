@@ -58,9 +58,36 @@ module Automations
       return expire_or_nil if expired_or_timed_out?
       return handle_inflight if @session.state == 'inflight'
       return retry_actions if @session.state == 'move'
+      return claim_reminder if @session.state == 'waiting'
       return unless @session.state == 'pending'
+      return claim_notice if @session.notice.present?
 
       prepare_claim
+    end
+
+    # --- Reminders and notices (Automation#settings) -------------------------
+
+    def claim_reminder
+      reminder = due_reminder
+      return unless reminder
+
+      @session.update!(state: 'inflight')
+      { action: :reminder, text: reminder }
+    end
+
+    def due_reminder
+      index = @session.reminders_sent
+      after, text = @automation.reminders[index]
+      return unless after && @session.prompt.present?
+
+      base = @session.last_inbound_at || @session.created_at
+      text if Time.current >= base + after.seconds
+    end
+
+    def claim_notice
+      notice = @session.notice
+      @session.update!(state: 'inflight', notice: nil)
+      { action: :notice, notice: notice }
     end
 
     def expired_or_timed_out?
@@ -88,7 +115,7 @@ module Automations
     # and marks unsent answers as sent. Returns a hash describing what to do next.
     def prepare_claim
       step = if @session.typebot_session_id.blank?
-               typebot_client.start(@automation.typebot_public_id).tap do |s|
+               start_typebot.tap do |s|
                  @session.update!(state: 'inflight', typebot_session_id: s.session_id)
                end
              else
@@ -100,6 +127,8 @@ module Automations
                  @session.update!(state: 'inflight')
                end
              end
+      data = step.respond_to?(:data) ? step.data : {}
+      @session.update!(data: @session.data.merge(data)) if data.any?
       { action: :deliver_step, step: step }
     rescue Automations::Typebot::Unavailable => e
       Rails.logger.warn("[Automations::Delivery] #{e.class}")
@@ -110,11 +139,10 @@ module Automations
     # --- Send phase: NO lock held, HTTP calls happen here --------------------
 
     def run_send(claim)
-      step = claim[:step]
-      if step.options.nil?
-        deliver_end_of_flow(step)
-      else
-        deliver_question(step)
+      case claim[:action]
+      when :reminder then send_prompt_again(claim[:text], reminder: true)
+      when :notice then deliver_notice(claim[:notice])
+      else deliver_step(claim[:step])
       end
     rescue Automations::UnsupportedChannel => e
       Rails.logger.warn("[Automations::Delivery] #{e.class}: #{e.message}")
@@ -128,20 +156,78 @@ module Automations
       Rails.logger.warn("[Automations::Delivery] send failed (#{e.class})")
     end
 
-    # --- Deliver a question (texts + choice) ---------------------------------
+    def deliver_step(step)
+      case input_kind_of(step)
+      when nil then deliver_end_of_flow(step)
+      when 'text' then deliver_text_question(step)
+      else deliver_question(step)
+      end
+    end
+
+    def input_kind_of(step)
+      kind = step.respond_to?(:input_kind) ? step.input_kind : nil
+      kind || (step.options.nil? ? nil : 'choice')
+    end
+
+    def items_of(step)
+      items = step.respond_to?(:items) ? step.items : nil
+      items || step.texts.map { |text| { 'kind' => 'text', 'text' => text } }
+    end
+
+    # --- Deliver a question (balloons + choice) ------------------------------
 
     def deliver_question(step)
       validate_options!(step.options)
-      send_text_balloons(step.texts[0..-2]) # all except the last (the question)
-      question = step.texts.last || ''
+      items = items_of(step)
+      last_text = items.rindex { |item| item['kind'] == 'text' }
+      question = last_text ? items[last_text]['text'] : ''
+      balloons = last_text ? items.reject.with_index { |_item, i| i == last_text } : items
+      return unless send_items(balloons)
+
       options_with_ids = build_options_with_ids(step.options)
       send_question(question, options_with_ids)
+    end
+
+    # --- Deliver a free-text question: the answer is typed and the Typebot validates it ------
+
+    def deliver_text_question(step)
+      items = items_of(step)
+      return unless send_items(items)
+
+      question = items.reverse.find { |item| item['kind'] == 'text' }&.dig('text').to_s
+      persist do
+        @session.update!(state: 'waiting', options: [], input_kind: 'text', prompt: question, typed_at: nil)
+      end
+    end
+
+    # Reminder or a new try after an invalid answer: the current question again, with the same options.
+    def send_prompt_again(intro, reminder: false)
+      text = [intro, @session.prompt].map(&:to_s).reject(&:blank?).join("\n\n")
+      choice = @session.options.present? && @session.input_kind != 'text'
+      id = choice ? channel.send_choice(text, @session.options, @session.token) : channel.send_text(text)
+      return if id.blank? # ambiguous send: stays inflight, never repeated
+
+      persist do
+        attrs = { state: 'waiting', provider_id: id }
+        attrs[:reminders_sent] = @session.reminders_sent + 1 if reminder
+        @session.update!(attrs)
+      end
+    end
+
+    def deliver_notice(notice)
+      case notice
+      when 'invalid' then send_prompt_again(@automation.invalid_reply_text)
+      else
+        reply = @automation.human_reply_text
+        channel.send_text(reply) if reply
+        persist { handoff(notice == 'give_up' ? :invalid_limit : :human_request) }
+      end
     end
 
     # --- Deliver end of flow (texts + actions) -------------------------------
 
     def deliver_end_of_flow(step)
-      send_text_balloons(step.texts)
+      send_items(items_of(step)) # an ambiguous last balloon does not hold the CRM actions back (as before)
       result_key = extract_result(step.commands)
       outcome = Automations::Actions.run(@session, result_key)
       persist do
@@ -158,15 +244,23 @@ module Automations
 
     # --- Sending helpers (intent before send) --------------------------------
 
-    def send_text_balloons(texts)
-      texts.each do |text|
-        next if text.blank?
+    # Balloons in order. An image directly followed by a text goes out as one message, the text as its caption.
+    # Returns false when a send was ambiguous (nil id): the session stays 'inflight' and nothing is resent.
+    def send_items(items)
+      queue = items.reject { |item| item['kind'] == 'text' && item['text'].blank? }
+      until queue.empty?
+        item = queue.shift
+        id = if item['kind'] == 'image'
+               caption = queue.first&.dig('kind') == 'text' ? queue.shift['text'] : nil
+               channel.send_image(item['url'], caption)
+             else
+               channel.send_text(item['text'])
+             end
+        return false if id.blank?
 
-        id = channel.send_text(text)
-        persist { @session.update!(provider_id: id, state: 'inflight') } if id.present?
-        # nil id: state stays 'inflight' — will NOT be resent
-        break if id.nil?
+        persist { @session.update!(provider_id: id, state: 'inflight') }
       end
+      true
     end
 
     def send_question(question, options_with_ids)
@@ -178,6 +272,8 @@ module Automations
           state: 'waiting',
           provider_id: id,
           options: options_with_ids,
+          input_kind: 'choice',
+          prompt: question,
           typed_at: nil
         )
       end
@@ -195,6 +291,19 @@ module Automations
 
         yield
       end
+    end
+
+    def start_typebot
+      prefilled = prefilled_variables
+      prefilled.any? ? typebot_client.start(@automation.typebot_public_id, prefilled) : typebot_client.start(@automation.typebot_public_id)
+    end
+
+    # Answers from earlier sessions of the same contact in this automation (e.g. the name), so the flow can skip them.
+    def prefilled_variables
+      AutomationSession.joins(:conversation)
+                       .where(automation_id: @automation.id, conversations: { contact_id: @conversation.contact_id })
+                       .where.not(id: @session.id).order(:created_at).pluck(:data)
+                       .reduce({}) { |acc, data| acc.merge(data.is_a?(Hash) ? data : {}) }
     end
 
     # --- Wait expiry ---------------------------------------------------------

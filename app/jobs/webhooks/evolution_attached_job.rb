@@ -14,6 +14,7 @@ class Webhooks::EvolutionAttachedJob < ApplicationJob
     end
     # Deliver after the ingress transaction commits. The sweep still recovers pending actions.
     CraQualification::Delivery.new(result).call if result.is_a?(CraQualificationSession)
+    Automations::Delivery.new(result.reload).call if result.is_a?(AutomationSession) && result.state == 'pending'
     Evolution::IntakeWorker.deliver(channel, payload) if channel.provider_config['intake_worker'] == true
     Rails.logger.info('[EVOLUTION_ATTACHED] event processed')
   end

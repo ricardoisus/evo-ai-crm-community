@@ -4,19 +4,29 @@ module Automations
   module Typebot
     # Pure HTTP + parsing client for the Typebot viewer API. Never logs message text.
     class Client
-      Step = Struct.new(:session_id, :texts, :commands, :options, :raw_input_type)
+      # items: the balloons in order, [{ 'kind' => 'text', 'text' => ... } | { 'kind' => 'image', 'url' => ... }].
+      # input_kind: 'choice' (options), 'text' (free text the Typebot validates) or nil (end of flow).
+      Step = Struct.new(:session_id, :texts, :commands, :options, :raw_input_type, :items, :input_kind) do
+        def data
+          commands.select { |c| c.first == :data }.to_h { |c| [c[1], c[2]] }
+        end
+      end
 
       TIMEOUT = 20
       USER_AGENT = 'EvoCRM-Automations'
       CHOICE_INPUT = 'choice input'
+      TEXT_INPUTS = ['text input', 'email input', 'number input', 'phone number input', 'url input', 'date input'].freeze
+      DATA_KEY = /\A[\p{L}\p{N}_ ?.\-]{1,80}\z/
       COMMAND_PREFIX = '#crm '
 
       def initialize(base_url: GlobalConfigService.load('TYPEBOT_VIEWER_URL', 'https://direct.agenciavetorial.com'))
         @base_url = base_url.to_s.chomp('/')
       end
 
-      def start(public_id)
-        data = post("/api/v1/typebots/#{public_id}/startChat", {})
+      # prefilled: Typebot variables known before the flow starts (e.g. the name from an earlier session).
+      def start(public_id, prefilled = {})
+        payload = prefilled.present? ? { prefilledVariables: prefilled } : {}
+        data = post("/api/v1/typebots/#{public_id}/startChat", payload)
         build_step(data, data['sessionId'])
       end
 
@@ -51,16 +61,27 @@ module Automations
       def build_step(data, session_id)
         texts = []
         commands = []
+        items = []
         Array(data['messages']).each do |message|
-          next unless message.is_a?(Hash) && message['type'] == 'text'
+          next unless message.is_a?(Hash)
+
+          if message['type'] == 'image'
+            url = message.dig('content', 'url').to_s
+            items << { 'kind' => 'image', 'url' => url } if url.start_with?('https://', 'http://')
+            next
+          end
+          next unless message['type'] == 'text'
 
           kept = []
           balloon_lines(message).each { |line| line.start_with?(COMMAND_PREFIX) ? commands << parse_command(line) : kept << line }
           text = tidy(kept)
-          texts << text unless text.empty?
+          next if text.empty?
+
+          texts << text
+          items << { 'kind' => 'text', 'text' => text }
         end
-        options, input_type = parse_input(data['input'])
-        Step.new(session_id, texts, commands, options, input_type)
+        options, input_type, input_kind = parse_input(data['input'])
+        Step.new(session_id, texts, commands, options, input_type, items, input_kind)
       end
 
       def balloon_lines(message)
@@ -83,21 +104,32 @@ module Automations
         end
       end
 
+      # `#crm resultado=<nome>` picks the actions of that result; `#crm dado <campo>=<valor>` stores a field of the
+      # lead's registration in the session (never sent to the lead nor logged).
       def parse_command(line)
-        case line.delete_prefix(COMMAND_PREFIX).strip
-        when 'resultado=qualificado' then [:result, 'qualificado']
-        when 'resultado=nao_qualificado' then [:result, 'nao_qualificado']
-        when 'humano' then [:human]
-        else [:unknown]
-        end
+        body = line.delete_prefix(COMMAND_PREFIX).strip
+        return [:human] if body == 'humano'
+        return [:result, Regexp.last_match(1)] if body =~ /\Aresultado=([a-z0-9_]{1,40})\z/
+        return parse_data(body.delete_prefix('dado ')) if body.start_with?('dado ')
+
+        [:unknown]
+      end
+
+      def parse_data(body)
+        key, value = body.split('=', 2).map { |part| part.to_s.strip }
+        return [:unknown] unless key.to_s.match?(DATA_KEY) && !value.nil?
+
+        [:data, key, value[0, 2000]]
       end
 
       def parse_input(input)
-        return [nil, nil] if input.nil?
-        raise Unavailable, 'unsupported typebot input' unless input.is_a?(Hash) && input['type'] == CHOICE_INPUT
+        return [nil, nil, nil] if input.nil?
+        raise Unavailable, 'unsupported typebot input' unless input.is_a?(Hash)
+        return [[], input['type'], 'text'] if TEXT_INPUTS.include?(input['type'])
+        raise Unavailable, 'unsupported typebot input' unless input['type'] == CHOICE_INPUT
 
         options = Array(input['items']).map { |item| build_option(item) }
-        [options, input['type']]
+        [options, input['type'], 'choice']
       end
 
       # A Typebot option written as "Title | description" carries a row description on WhatsApp lists.
