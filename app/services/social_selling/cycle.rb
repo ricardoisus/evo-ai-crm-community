@@ -31,6 +31,7 @@ class SocialSelling::Cycle
   ERRORS_TO_PAUSE = 3
   OUTCOME_IDLE = 1.hour
   BROWSER_LEASE = SocialSelling::Gateway::MESSAGE_TIMEOUT + 60
+  FOLLOWUP_TRIES = 3 # tentativas de gerar o texto de cada follow-up antes de desistir dele
 
   attr_reader :setting
   attr_accessor :lease_held # true quando quem chama segura o lease da caixa (passo do ciclo ou OpenJob)
@@ -70,7 +71,7 @@ class SocialSelling::Cycle
     prospect.decision_reason = reason.to_s.first(250)
     prospect.status = ok ? 'triado' : 'nao_abordar'
     prospect.error_code = nil
-    prospect.opening_message = SocialSelling::OpeningWriter.new(setting).call(prospect) if ok && prospect.opening_message.blank?
+    SocialSelling::OpeningWriter.new(setting).assign(prospect) if ok && !SocialSelling::OpeningWriter.current?(prospect)
     prospect.add_event('perfil_navegador', 'Perfil lido pelo navegador') if dossier['fonte'].to_s.start_with?('navegador')
     prospect.add_event('triagem', ok ? "Abordar: #{reason}" : "Não abordar: #{reason}")
     if ok
@@ -110,7 +111,12 @@ class SocialSelling::Cycle
       return result(SocialSelling::ExistingConversation::STATUS, prospect.username, prospect)
     end
 
-    prospect.opening_message = SocialSelling::OpeningWriter.new(setting).call(prospect) if prospect.opening_message.blank?
+    # abertura das regras atuais (refeita se for de versão antiga); sem modelo, nada sai e a pessoa volta ao fim da fila
+    unless SocialSelling::OpeningWriter.current?(prospect)
+      SocialSelling::OpeningWriter.new(setting).assign(prospect)
+      prospect.save! if prospect.opening_message.present? # a reserva recarrega o prospect antes do envio
+    end
+    return hold_without_text(prospect) if prospect.opening_message.blank?
     return open_by_api(prospect, sender, manual) if prospect.contact && prospect.window_open?
 
     route, reason = browser_route
@@ -171,9 +177,14 @@ class SocialSelling::Cycle
     result('abertura', "Abertura: navegador_#{e.code} para @#{prospect.username}", prospect)
   end
 
+  # Follow-up escrito pelo modelo com o histórico da conversa (SocialSelling::FollowupWriter). Quem respondeu não recebe
+  # follow-up (o agente conduz); sem texto válido nada sai e a tentativa é contada (FOLLOWUP_TRIES por número).
   def followup!(prospect, number)
-    text = setting[:followup_messages][number.to_s].to_s
-    text = text.gsub('{nome}', prospect.first_name ? ", #{prospect.first_name}" : '')
+    return result('respondeu', prospect.username, prospect) if replied?(prospect)
+
+    text = SocialSelling::FollowupWriter.new(setting).call(prospect, number)
+    return followup_without_text(prospect, number) if text.blank?
+
     res = SocialSelling::Sender.new(setting).deliver(prospect, text)
     prospect.followups_sent += 1 if res.ok
     register_send(prospect, 'followups', res, "Follow-up #{number}")
@@ -323,6 +334,8 @@ class SocialSelling::Cycle
     excluded = setting.excluded_usernames.to_set
     prospects.where(status: 'abordado').where.not(conversation_id: nil).order(:last_outgoing_at).each do |p|
       next if excluded.include?(p.username) # lista de exclusão vale para qualquer envio
+      next if replied?(p) # respondeu e o sync ainda não marcou: o agente conduz
+      next if followup_failures(p, p.followups_sent + 1) >= FOLLOWUP_TRIES
 
       if p.followups_sent >= setting[:max_followups].to_i
         p.status = 'perdido'
@@ -514,6 +527,31 @@ class SocialSelling::Cycle
     end
     prospect.save!
     result(kind == 'openings' ? 'abertura' : 'followup', "#{label}: #{res.ok ? 'enviada' : res.code} para @#{prospect.username}", prospect)
+  end
+
+  def replied?(prospect)
+    prospect.last_incoming_at.present? && prospect.last_outgoing_at.present? && prospect.last_incoming_at > prospect.last_outgoing_at
+  end
+
+  def hold_without_text(prospect)
+    prospect.add_event('sem_mensagem', 'Abertura não gerada (modelo indisponível ou texto fora das regras): nada saiu; tenta de novo depois')
+    prospect.save!
+    prospect.touch # vai para o fim da fila (ordem por updated_at)
+    result('sem_mensagem', prospect.username, prospect)
+  end
+
+  def followup_failures(prospect, number)
+    (prospect.dossier || {}).dig('followup_falhas', number.to_s).to_i
+  end
+
+  def followup_without_text(prospect, number)
+    fails = (prospect.dossier || {})['followup_falhas'].to_h
+    fails[number.to_s] = fails[number.to_s].to_i + 1
+    prospect.dossier = (prospect.dossier || {}).merge('followup_falhas' => fails)
+    extra = fails[number.to_s] >= FOLLOWUP_TRIES ? '; desistiu deste follow-up automático (enviar à mão, se fizer sentido)' : ''
+    prospect.add_event('sem_mensagem', "Follow-up #{number} não gerado (modelo indisponível ou texto fora das regras): nada saiu#{extra}")
+    prospect.save!
+    result('sem_mensagem', "Follow-up #{number}: sem texto para @#{prospect.username}", prospect)
   end
 
   def pause!(reason)

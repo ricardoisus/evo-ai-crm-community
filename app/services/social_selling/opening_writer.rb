@@ -1,51 +1,125 @@
-# Primeira mensagem de Direct (porta de ciclo.gerar_abertura, com as regras aprovadas por Ricardo em 09/12/2026):
-# cada frase em um parágrafo, UMA pergunta no fim, curta e sem alternativa, sempre sobre revendedoras.
-# Novo seguidor: boas-vindas (o padrão de Ricardo com melhor taxa de resposta). Sem modelo disponível: texto padrão.
+# Primeira mensagem de Direct do Social Selling.
+#
+# Regras de 10/12/2026 (Ricardo, depois da 1ª abertura real "Oi, La! / Aqui é da Incon. / Hoje você trabalha com
+# revendedoras?", seca e com nome errado): a mensagem mostra que alguém da Incon OLHOU o perfil e entendeu o negócio.
+# - Observação concreta obrigatória (fato real do perfil; nada de elogio vago nem vida pessoal).
+# - Pergunta adaptada à classe da triagem: quem já recruta revendedoras não é perguntado se trabalha com revendedoras;
+#   revendedora/representante é tratada pela posição dela (equipe, captação), não como dona da marca.
+# - Saudação: nome só de pessoa; marca/loja (ou nome que é pedaço do nome da loja, como "La" de "L&A") = "Oi, tudo bem?".
+# - Se já houver mensagens na conversa (a pessoa escreveu para a conta), o modelo lê o histórico antes de escrever.
+# - Sem modelo ou texto recusado duas vezes: devolve nil e NADA é enviado (o prospect fica na fila).
+# O modelo devolve JSON (tipo_perfil, nome_pessoa, observacao, mensagem); o validador confere as regras no texto.
 class SocialSelling::OpeningWriter
-  QUESTION = 'Hoje você trabalha com revendedoras?'.freeze
+  VERSION = 2 # dossier['abertura_versao']: aberturas geradas por regras antigas são refeitas antes do envio
+  MANUAL = 'manual'.freeze
+  HISTORY_LIMIT = 20
+
+  TIPOS = %w[marca_loja revendedora_representante pessoal_com_marca pessoal].freeze
+  SCHEMA = {
+    type: 'object', additionalProperties: false,
+    required: %w[tipo_perfil nome_pessoa observacao mensagem],
+    properties: {
+      tipo_perfil: { type: 'string', enum: TIPOS },
+      nome_pessoa: { type: 'string', description: 'Primeiro nome de PESSOA usado na saudação; vazio se for marca/loja ou se não houver certeza.' },
+      observacao: { type: 'string', description: 'O fato concreto do perfil citado na mensagem.' },
+      mensagem: { type: 'string', description: 'O texto final da mensagem, com parágrafos separados por \\n\\n.' }
+    }
+  }.freeze
 
   PROMPT = <<~TXT.squish.freeze
-    Você escreve a PRIMEIRA mensagem de Direct do Instagram @incon.vendas (Incon: assessoria para marcas que vendem com
-    revendedoras em consignação). Português do Brasil, tom próximo, como uma pessoa da equipe escreveria.
-    Formato obrigatório: 2 a 4 frases curtas, CADA uma em seu próprio parágrafo (separe com uma linha em branco: \\n\\n).
-    1ª linha: "Oi, <primeiro nome>!" (ou só "Oi!" sem nome). Se a origem for novo_seguidor, a 2ª frase dá as boas-vindas
-    porque a pessoa começou a seguir a Incon: "Vi que você chegou por aqui, seja muito bem-vinda!" (bem-vindo se o gênero
-    for masculino; se indefinido, use "Vi que você chegou por aqui, que bom ter você com a gente!"). Opcional: UMA frase
-    com um fato concreto do perfil (bio, marca, o que o grid mostra), só se houver fato real; nunca elogio vago, nunca
-    sobre a vida pessoal/família da pessoa, nunca as palavras gancho, dossiê ou triagem. Última frase, sempre:
-    "Hoje você trabalha com revendedoras?" (ou "Hoje você também trabalha com revendedoras?"). Sem preço, reunião,
-    horário, áudio, lista ou link; no máximo 1 emoji. Responda SOMENTE com o texto da mensagem.
+    Você escreve a PRIMEIRA mensagem de Direct do Instagram @incon.vendas. A Incon é uma assessoria para marcas que vendem
+    com revendedoras em consignação (semijoias, bijuteria, moda, lingerie, cosméticos). Português do Brasil, tom próximo,
+    simples e respeitoso, como uma pessoa da equipe que acabou de olhar o perfil com atenção e entendeu o negócio.
+    ANTES DE ESCREVER, olhe bem com quem está falando: nome do perfil, bio, categoria, sinais, grid e foto.
+    tipo_perfil: marca_loja (o perfil é de uma loja/marca/empresa), revendedora_representante (revende ou representa a
+    marca de outra empresa: consultora, revendedora, distribuidora), pessoal_com_marca (perfil de pessoa que cita a
+    própria marca na bio, ex. "CEO @marca"), pessoal (perfil pessoal sem marca visível).
+    SAUDAÇÃO (1º parágrafo): marca_loja = "Oi, tudo bem?" (NUNCA invente nome a partir do nome da loja); pessoa com
+    primeiro nome confiável = "Oi, <Nome>, tudo bem?" ou "Oi, <Nome>!"; na dúvida, "Oi, tudo bem?". nome_pessoa = o nome
+    usado na saudação, ou vazio.
+    Se a origem for novo_seguidor, dê boas-vindas porque a pessoa começou a seguir a Incon ("Vi que você chegou por aqui,
+    seja muito bem-vinda!"; bem-vindo se masculino; indefinido: "que bom ter você com a gente!"); pode juntar com a
+    observação no mesmo parágrafo.
+    OBSERVAÇÃO OBRIGATÓRIA: uma frase com um fato real e específico do perfil (o que vende, linhas de produto, se chama
+    revendedoras, cidade, marca citada na bio, o que o grid mostra), dita com naturalidade. Ex.: "Achei legal que vocês
+    trabalham com uma variedade interessante de produtos, incluindo semijoias." ou "Vi que a empresa de vocês trabalha
+    com bastante produto, mas fiquei com uma dúvida." Nunca elogio vago ("perfil lindo"), nunca vida pessoal/família,
+    nunca inventar o que não está no material.
+    PERGUNTA (último parágrafo, a ÚNICA pergunta além de "tudo bem?"), adaptada à classe da triagem:
+    vende_sem_revenda ou inconclusivo = sobre o modelo de venda, ex. "Hoje vocês trabalham com revendedora?" ou "Hoje o
+    pedido é diretamente com vocês ou vocês também trabalham com revendedor?" (a alternativa é permitida);
+    vende_com_revendedoras = ela JÁ disse que trabalha com revendedoras: NÃO pergunte isso; pergunte a partir do que se
+    viu, ex. "Vi que vocês estão chamando novas revendedoras. Como está a entrada de gente nova aí?";
+    revendedora_representante = é lead também; pergunte coerente com a posição dela (equipe dela, captação de
+    revendedoras para a equipe dela), sem tratá-la como dona da marca; pessoal_com_marca = fale da marca citada.
+    Use "você" para pessoa e "vocês" para marca/loja.
+    Se houver HISTÓRICO de conversa, leia-o antes: não repita o que já foi dito, responda ao que a pessoa escreveu e
+    trate-a de forma coerente com a conversa.
+    Formato: 3 ou 4 parágrafos curtos separados por linha em branco (\\n\\n), cada um com 1 frase (o 1º é a saudação);
+    sem preço, reunião, horário, áudio, lista ou link; no máximo 1 emoji; nunca as palavras gancho, dossiê ou triagem.
   TXT
+
+  GREETING_NAME = /\AOi,\s+(?!tudo\b)([\p{L}'-]+)/i
+  WELCOME_ONLY = /\AVi que voc[eê] chegou por aqui[^.!?]*[.!?]\z/i
+  THEME = /revend|revenda|consultor|representant|equipe|pedido|cadastr|capta|gente nova|entrada de|distribu|venda|vend[ea]m?\b/i
+  ALREADY_ANSWERED = /trabalha\w*\s+(tamb[eé]m\s+)?com\s+revend/i
 
   def initialize(setting)
     @setting = setting
   end
 
+  # Texto validado ou nil (sem modelo/recusado): quem chama não envia nada com nil.
   def call(prospect)
+    @last_result = nil
     dossier = prospect.dossier || {}
-    ficha = dossier.slice('classe', 'segmento', 'gancho', 'grid', 'foto_perfil', 'abordagem', 'genero', 'bio')
+    ficha = dossier.slice('classe', 'segmento', 'sinais', 'gancho', 'motivo_decisao', 'grid', 'foto_perfil', 'abordagem',
+                          'genero', 'bio', 'categoria', 'nome_perfil', 'site')
+    history = self.class.history_text(prospect)
     feedback = ''
     2.times do
-      text = clean(SocialSelling::Llm.new(@setting).chat(
-                     [{ role: 'system', content: PROMPT },
-                      { role: 'user', content: "Origem: #{self.class.welcome?(prospect) ? 'novo_seguidor' : prospect.origin}\nPrimeiro nome: #{prospect.first_name || '(desconhecido)'}\n" \
-                                               "Perfil: #{ficha.to_json}#{feedback}" }]
-                   ))
-      reason = self.class.invalid_reason(text)
-      return text unless reason
+      data = SocialSelling::Llm.new(@setting).chat(
+        [{ role: 'system', content: PROMPT },
+         { role: 'user', content: "Origem: #{self.class.welcome?(prospect) ? 'novo_seguidor' : prospect.origin}\n" \
+                                  "Conta: @#{prospect.username}\nNome exibido: #{prospect.display_name.presence || '(vazio)'}\n" \
+                                  "Primeiro nome candidato: #{self.class.person_name(prospect) || '(nenhum confiável)'}\n" \
+                                  "Perfil (triagem): #{ficha.to_json}\n" \
+                                  "Histórico da conversa: #{history.presence || '(nenhuma mensagem)'}#{feedback}" }],
+        schema: SCHEMA, name: 'abertura'
+      )
+      text = clean(data['mensagem'])
+      reason = self.class.invalid_reason(text, classe: dossier['classe'], tipo: data['tipo_perfil'],
+                                               name: self.class.person_name(prospect), observacao: data['observacao'])
+      unless reason
+        @last_result = data.merge('mensagem' => text)
+        return text
+      end
 
-      feedback = "\nA versão anterior foi recusada (#{reason}). Reescreva cumprindo as regras."
+      feedback = "\nA versão anterior foi recusada (#{reason}): #{text.to_s.first(400).inspect}. Reescreva cumprindo as regras."
     end
-    self.class.default_text(prospect)
+    nil
   rescue SocialSelling::Llm::Error
-    self.class.default_text(prospect)
+    nil
   end
 
-  def self.default_text(prospect)
-    name = prospect.first_name
-    greeting = name ? "Oi, #{name}!" : 'Oi!'
-    welcome = welcome?(prospect) ? 'Vi que você chegou por aqui, que bom ter você com a gente!' : 'Aqui é da Incon.'
-    "#{greeting}\n\n#{welcome}\n\n#{QUESTION}"
+  attr_reader :last_result
+
+  # Gera e grava no prospect (com a versão das regras). Devolve o texto ou nil.
+  def assign(prospect)
+    text = call(prospect)
+    prospect.opening_message = text
+    prospect.dossier = (prospect.dossier || {}).merge('abertura_versao' => VERSION) if text
+    text
+  end
+
+  # A abertura gravada foi feita pelas regras atuais (ou escrita à mão na tela)?
+  def self.current?(prospect)
+    return false if prospect.opening_message.blank?
+
+    [VERSION, MANUAL].include?((prospect.dossier || {})['abertura_versao']) || edited_by_hand?(prospect)
+  end
+
+  def self.edited_by_hand?(prospect)
+    Array(prospect.events).any? { |e| e['type'] == 'editado' && e['text'].to_s.include?('opening_message') }
   end
 
   # Teste = simulação de novo seguidor: mesmas boas-vindas.
@@ -53,20 +127,59 @@ class SocialSelling::OpeningWriter
     %w[novo_seguidor teste].include?(prospect.origin)
   end
 
-  # nil = válida; senão o motivo (mesmas regras do validador do ciclo, ajustadas às boas-vindas).
-  def self.invalid_reason(text)
+  # Primeiro nome só quando é de pessoa: o 1º termo do nome exibido tem que ser uma palavra inteira, sem símbolos
+  # (L&A, Loja, Ateliê...), com 3+ letras, e não pode ser o próprio nome de marca do username.
+  STORE_WORDS = /\A(loja|ateli[eê]|atelier|boutique|store|shop|moda|modas|semijoias|semi|joias|bijus?|bijuterias?|cosm[eé]ticos?|
+                  lingerie|acess[oó]rios|variedades|cia|casa|espa[cç]o|studio|est[uú]dio|grupo|empresa|marca|oficial|
+                  the|by|sua|seu|meu|minha|revenda|consultora|distribuidora|atacado|incon)\z/ix
+  def self.person_name(prospect)
+    raw = prospect.display_name.to_s.strip.split(/\s+/).first.to_s
+    return nil unless raw.match?(/\A\p{L}[\p{L}'-]*\z/)
+    return nil if raw.length < 3 || raw.match?(STORE_WORDS)
+
+    raw.capitalize
+  end
+
+  # nil = válida; senão o motivo. Sem os parâmetros (edição na tela), só as regras de conteúdo e formato.
+  def self.invalid_reason(text, classe: nil, tipo: nil, name: :any, observacao: :any)
     t = text.to_s.strip
-    last = t.split("\n").last.to_s
-    return 'tamanho' if t.empty? || t.length > 380
-    return 'conteudo_proibido' if t.match?(/r\$|\d{3,}|reuni|agend|hor[aá]rio|[aá]udio|desconto|promo|http/i)
+    paras = t.split(/\n{2,}/).map(&:strip).reject(&:empty?)
+    last = paras.last.to_s
+    questions = t.gsub(/tudo bem\s*\?/i, '').count('?')
+    return 'tamanho' if t.empty? || t.length > 420
+    return 'conteudo_proibido' if t.match?(/r\$|\d{3,}|reuni|agend|hor[aá]rio|[aá]udio|desconto|promo|http|www\./i)
     return 'vazamento_interno' if t.match?(/gancho|dossi|triagem/i)
-    return 'alternativa' if last.match?(/\bou\b/i)
-    return 'pergunta_fora_do_tema' unless last.match?(/revendedora/i)
-    return 'uma_pergunta_no_fim' if t.count('?') != 1 || !t.end_with?('?')
-    return 'sem_paragrafos' unless t.include?("\n\n")
-    return 'frases' if t.scan(/[.!?](\s|\z)/).size > 4
+    return 'sem_paragrafos' if paras.size < 2
+    return 'uma_pergunta_no_fim' if questions != 1 || !t.end_with?('?')
+    return 'pergunta_fora_do_tema' unless last.match?(THEME)
+    return 'paragrafos' if paras.size > 4
+    return 'emoji' if t.scan(/\p{Extended_Pictographic}/).size > 1
+    return nil if name == :any # edição manual: sem a checagem de saudação/observação
+
+    return 'saudacao' unless paras.first.match?(/\AOi\b/i)
+
+    greeted = paras.first[GREETING_NAME, 1]
+    return 'nome_invalido' if greeted && (name.nil? || tipo == 'marca_loja' || greeted.casecmp(name.to_s) != 0)
+    return 'sem_paragrafos' if paras.size < 3
+
+    middle = paras[1..-2].reject { |p| p.match?(WELCOME_ONLY) }
+    return 'sem_observacao' if middle.empty? || observacao.to_s.split.size < 4
+    return 'pergunta_ja_respondida' if classe == 'vende_com_revendedoras' && last.match?(ALREADY_ANSWERED)
 
     nil
+  end
+
+  # Últimas mensagens da conversa (Evo + importadas do Direct), da mais antiga para a mais nova.
+  def self.history_text(prospect, limit: HISTORY_LIMIT)
+    conv = prospect.conversation
+    return '' unless conv
+
+    msgs = conv.messages.where(message_type: %i[incoming outgoing], private: false)
+               .where.not(content: [nil, '']).reorder(created_at: :desc).limit(limit).to_a.reverse
+    msgs.map do |m|
+      who = m.incoming? ? 'Pessoa' : 'Incon'
+      "[#{m.created_at.in_time_zone('America/Sao_Paulo').strftime('%d/%m %H:%M')}] #{who}: #{m.content.to_s.squish.first(400)}"
+    end.join("\n")
   end
 
   private
@@ -74,6 +187,6 @@ class SocialSelling::OpeningWriter
   def clean(text)
     t = text.to_s.strip.delete_prefix('"').delete_suffix('"').gsub('\\n', "\n").delete("\r")
     t = t.gsub(/(?<=[.!?])[ \t]*\n(?!\n)/, "\n\n").gsub(/\n{3,}/, "\n\n")
-    t.gsub(/(?<=[.!])[ \t]+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ])/, "\n\n") # frase colada na outra vira parágrafo
+    t.gsub(/(?<=[.!?])[ \t]+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ])/, "\n\n") # frase colada na outra vira parágrafo
   end
 end

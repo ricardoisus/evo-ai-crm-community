@@ -131,6 +131,9 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
         reason && %w[tamanho conteudo_proibido vazamento_interno].include?(reason)
     end
     @prospect.assign_attributes(attrs)
+    # escrita à mão: vale como está (não é refeita pelas regras novas antes do envio)
+    @prospect.dossier = (@prospect.dossier || {}).merge('abertura_versao' => SocialSelling::OpeningWriter::MANUAL) if
+      attrs['opening_message'].present?
     @prospect.add_event('editado', "Editado por #{Current.user&.name || 'usuário'}: #{attrs.keys.join(', ')}")
     @prospect.save!
     success_response(data: prospect_data(@prospect))
@@ -155,7 +158,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
     @prospect.status = triaged ? 'triado' : 'pendente_triagem'
     @prospect.clear_lost
     SocialSelling::Pipeline.reopen(@setting, @prospect) # "Abordar mesmo assim" tira o card de Perdido
-    @prospect.opening_message = SocialSelling::OpeningWriter.new(@setting).call(@prospect) if triaged && @prospect.opening_message.blank?
+    SocialSelling::OpeningWriter.new(@setting).assign(@prospect) if triaged && !SocialSelling::OpeningWriter.current?(@prospect)
     @prospect.add_event('aprovado', @prospect.decision_reason)
     @prospect.save!
     success_response(data: prospect_data(@prospect))
