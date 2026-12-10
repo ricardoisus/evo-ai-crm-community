@@ -15,6 +15,7 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
 
   before do
     allow_any_instance_of(Channel::Instagram).to receive(:subscribe).and_return(true)
+    allow(SocialSelling::DirectSync).to receive(:fresh?).and_return(true)
     allow(user).to receive(:administrator?).and_return(true)
     allow(controller).to receive(:authenticate_request!) do
       Current.user = user
@@ -161,6 +162,19 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
       expect { post :sync_followers, params: { inbox_id: inbox.id }, as: :json }
         .to have_enqueued_job(SocialSelling::FollowerSyncJob).with(inbox.id, true)
       expect(response).to have_http_status(:accepted)
+
+      expect { post :sync_direct, params: { inbox_id: inbox.id }, as: :json }
+        .to have_enqueued_job(SocialSelling::DirectSyncJob).with(inbox.id)
+      expect(response.parsed_body.dig('data', 'direct_sync')).to include('enabled' => true, 'running' => false)
+    end
+
+    it 'conversa em andamento: situação própria e "Enviar agora" recusado' do
+      SocialSellingSetting.create!(inbox: inbox, config: { 'hours_start' => 0, 'hours_end' => 24 })
+      p = SocialSellingProspect.create!(inbox_id: inbox.id, username: 'thais', status: 'conversa_existente')
+      get :prospects, params: { inbox_id: inbox.id, situation: 'conversa_existente' }, as: :json
+      expect(response.parsed_body['data'].map { |x| x['situation'] }).to eq(['conversa_existente'])
+      post :send_now, params: { inbox_id: inbox.id, id: p.id }, as: :json
+      expect(response).to have_http_status(:conflict)
     end
 
     it 'sem gateway configurado (ou endereço http), "ler seguidores agora" responde 409' do

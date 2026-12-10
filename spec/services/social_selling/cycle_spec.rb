@@ -24,6 +24,13 @@ RSpec.describe SocialSelling::Cycle do
     [contact, ci]
   end
 
+  # Cenários de envio pela API e follow-ups com a pessoa já escrevendo na conversa: desde 10/12/2026 quem já tem
+  # mensagens na Evo vira conversa_existente (spec/services/social_selling/existing_conversation_spec.rb); aqui a regra é
+  # desligada para continuar testando o envio pela API e a máquina de follow-ups.
+  def without_existing_conversation_rule!
+    allow(SocialSelling::ExistingConversation).to receive(:source).and_return(nil)
+  end
+
   def incoming(conversation, at, text = 'Olá')
     conversation.messages.create!(inbox: box, message_type: :incoming, content: text, sender: conversation.contact, created_at: at)
   end
@@ -44,6 +51,7 @@ RSpec.describe SocialSelling::Cycle do
   end
 
   it 'tria, gera a abertura e envia pela conversa existente dentro da janela de 24 h' do
+    without_existing_conversation_rule!
     contact, ci = ig_contact('oricardohenrique_')
     conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
     incoming(conv, noon - 2.hours)
@@ -67,6 +75,7 @@ RSpec.describe SocialSelling::Cycle do
   end
 
   it 'nunca faz duas aberturas para a mesma pessoa' do
+    without_existing_conversation_rule!
     contact, ci = ig_contact('oricardohenrique_')
     conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
     incoming(conv, noon - 1.hour)
@@ -96,6 +105,7 @@ RSpec.describe SocialSelling::Cycle do
   end
 
   it 'janela de 24 h fechada também vai para envio manual' do
+    without_existing_conversation_rule!
     contact, ci = ig_contact('oricardohenrique_')
     conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
     incoming(conv, noon - 30.hours)
@@ -123,6 +133,7 @@ RSpec.describe SocialSelling::Cycle do
   end
 
   it 'marca resposta e faz follow-up só sem resposta, dentro da janela, até o máximo' do
+    without_existing_conversation_rule!
     contact, ci = ig_contact('oricardohenrique_')
     conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
     incoming(conv, noon - 1.hour)
@@ -146,6 +157,7 @@ RSpec.describe SocialSelling::Cycle do
   end
 
   it 'sem janela, o follow-up não sai e o contato fica sem_janela' do
+    without_existing_conversation_rule!
     contact, ci = ig_contact('oricardohenrique_')
     conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
     incoming(conv, noon - 20.hours)
@@ -159,6 +171,7 @@ RSpec.describe SocialSelling::Cycle do
   end
 
   it 'pausa sozinho depois de 3 erros de envio seguidos' do
+    without_existing_conversation_rule!
     3.times do |i|
       contact, ci = ig_contact("pessoa#{i}")
       conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)

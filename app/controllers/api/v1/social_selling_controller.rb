@@ -10,6 +10,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
                         skip: 'automation_rules.update', send_now: 'automation_rules.update', mark_sent: 'automation_rules.update',
                         destroy_prospect: 'automation_rules.delete', connection: 'automation_rules.read',
                         confirm_connection: 'automation_rules.update', sync_followers: 'automation_rules.update',
+                        sync_direct: 'automation_rules.update',
                         lost: 'automation_rules.read', check_opening: 'automation_rules.update'
                       })
 
@@ -145,6 +146,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
 
   def approve
     return conflict('Já abordado') if @prospect.approached_at.present?
+    return conflict('Já tem conversa em andamento com a conta: nenhuma primeira mensagem') if @prospect.status == SocialSelling::ExistingConversation::STATUS
 
     @prospect.force_approach = true
     @prospect.decision = 'abordar'
@@ -170,6 +172,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
   # salvo ignore_hours, o horário comercial.
   def send_now
     return conflict('Já abordado') if @prospect.approached_at.present?
+    return conflict('Já tem conversa em andamento com a conta: nenhuma primeira mensagem') if @prospect.status == SocialSelling::ExistingConversation::STATUS
     return conflict('Fora do horário de envio') unless @setting.in_business_hours? || ActiveModel::Type::Boolean.new.cast(params[:ignore_hours])
 
     cycle = SocialSelling::Cycle.new(@setting)
@@ -229,6 +232,14 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
     return conflict('Configure no servidor o endereço (SOCIAL_SELLING_GATEWAY_URL, https) e o token do navegador') unless SocialSelling::Gateway.configured?(@setting)
 
     SocialSelling::FollowerSyncJob.perform_later(@setting.inbox_id, true)
+    success_response(data: connection_data(@setting), status: :accepted)
+  end
+
+  # "Ler conversas do Direct": lista de conversas existentes em segundo plano (quem já conversa sai da fila).
+  def sync_direct
+    return conflict('Configure no servidor o endereço (SOCIAL_SELLING_GATEWAY_URL, https) e o token do navegador') unless SocialSelling::Gateway.configured?(@setting)
+
+    SocialSelling::DirectSyncJob.perform_later(@setting.inbox_id)
     success_response(data: connection_data(@setting), status: :accepted)
   end
 
@@ -351,7 +362,13 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
                                 'last_partial_read_at', 'partial_reason', 'partial_count')
                          .merge('enabled' => cfg['follower_sync_enabled'] == true,
                                 'running' => (setting.state || {})['follower_sync_until'].present?,
-                                'next_full_read_at' => next_full_read_at(setting, sync))
+                                'next_full_read_at' => next_full_read_at(setting, sync)),
+      direct_sync: setting.state_for('direct_sync')
+                          .slice('last_read_at', 'last_complete_at', 'count', 'complete', 'motivo', 'marked', 'total_known',
+                                 'last_result', 'last_error', 'last_error_at', 'next_at')
+                          .merge('enabled' => cfg['direct_sync_enabled'] == true,
+                                 'running' => (setting.state || {})[SocialSelling::DirectSync::LOCK].present?,
+                                 'fresh' => SocialSelling::DirectSync.fresh?(setting))
     }
   end
 

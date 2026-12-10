@@ -123,6 +123,7 @@ class SocialSelling::FollowerSync
     end
     sender.link(prospect)
     SocialSellingProspect.transaction(requires_new: true) { prospect.save! }
+    SocialSelling::ExistingConversation.check!(setting, prospect, sender: sender) # já conversa: sai da fila na hora
     true
   rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique
     false

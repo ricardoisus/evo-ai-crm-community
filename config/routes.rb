@@ -343,6 +343,7 @@ Rails.application.routes.draw do
         get :connection
         post 'connection/confirm', action: :confirm_connection
         post 'followers/sync', action: :sync_followers
+        post 'direct/sync', action: :sync_direct
       end
 
       get 'whatsapp_tracking/inboxes', to: 'whatsapp_tracking#inboxes'

@@ -2,8 +2,9 @@
 class SocialSellingProspect < ApplicationRecord
   # verificando_envio: o pedido de abertura ao navegador não teve resposta (timeout); a mesma chave é repetida
   # até o gateway informar o resultado, sem risco de segunda mensagem.
+  # conversa_existente: já conversa com a conta (Direct ou Evo); nunca recebe abertura (10/12/2026).
   STATUSES = %w[pendente_triagem triado nao_abordar abordagem_manual verificando_envio abordado respondeu ganho perdido
-                sem_janela ia_desativada pulado erro].freeze
+                sem_janela ia_desativada pulado erro conversa_existente].freeze
   # seguidor_existente: importação inicial da base de seguidores (10/12/2026).
   ORIGINS = %w[novo_seguidor seguidor_existente lista manual teste].freeze
   FOLLOWER_ORIGINS = %w[novo_seguidor seguidor_existente].freeze
@@ -14,6 +15,7 @@ class SocialSellingProspect < ApplicationRecord
     'manual' => %w[abordagem_manual],
     'abordados' => %w[abordado sem_janela],
     'conversando' => %w[respondeu],
+    'conversa_existente' => %w[conversa_existente],
     'ganhos' => %w[ganho],
     'perdidos' => %w[nao_abordar perdido],
     'outros' => %w[pulado erro ia_desativada]

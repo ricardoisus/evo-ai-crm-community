@@ -18,8 +18,16 @@
 # de novo quando o OpenJob executa e na conferência de um envio incerto). Pelo navegador, a reserva (approached_at) e o
 # estado recuperável verificando_envio são gravados JUNTOS, numa só atualização, antes do POST /messages: se o worker
 # cair durante o pedido, o próximo passo repete a mesma chave e o gateway devolve o resultado original.
+#
+# Conversa existente (10/12/2026): quem já tem conversa no Direct (lista do navegador) ou mensagens na Evo nunca recebe
+# abertura nem gasta triagem: vira conversa_existente (SocialSelling::ExistingConversation), conferido no passo, antes de
+# cada triagem e em open! (ciclo, OpenJob, "Enviar agora"). O navegador só abre conversa nova depois de uma leitura
+# completa recente das conversas do Direct (SocialSelling::DirectSync.fresh?).
+# Triagem: percorre os pendentes em ordem até TRIAGES_PER_STEP triagens de fato; quem espera a vez do navegador (1
+# leitura de perfil por minuto) é pulado e a busca segue para os próximos (business_discovery não depende do navegador).
 class SocialSelling::Cycle
   TRIAGES_PER_STEP = 3
+  TRIAGE_SCAN_MAX = 300 # pendentes olhados por passo à procura de quem não depende do navegador
   ERRORS_TO_PAUSE = 3
   OUTCOME_IDLE = 1.hour
   BROWSER_LEASE = SocialSelling::Gateway::MESSAGE_TIMEOUT + 60
@@ -42,7 +50,11 @@ class SocialSelling::Cycle
       sync_all
       triaged = triage_pending
       outcome = send_next
-      outcome ||= triaged.positive? ? result('triagem', "#{triaged} perfil(is) triado(s)") : result('nada_a_fazer', 'fila vazia')
+      outcome ||= if triaged.positive? then result('triagem', "#{triaged} perfil(is) triado(s)")
+                  elsif @triage_deferred.to_i.positive?
+                    result('aguardando_navegador', "#{@triage_deferred} perfil(is) aguardando a vez do navegador para a triagem")
+                  else result('nada_a_fazer', 'fila vazia')
+                  end
       outcome
     ensure
       setting.release_lease!
@@ -93,6 +105,10 @@ class SocialSelling::Cycle
     sender = SocialSelling::Sender.new(setting)
     sender.link(prospect)
     return ai_disabled!(prospect) if sender.ai_disabled?(prospect)
+    if (src = SocialSelling::ExistingConversation.source(setting, prospect))
+      SocialSelling::ExistingConversation.mark!(setting, prospect, src, sender: sender)
+      return result(SocialSelling::ExistingConversation::STATUS, prospect.username, prospect)
+    end
 
     prospect.opening_message = SocialSelling::OpeningWriter.new(setting).call(prospect) if prospect.opening_message.blank?
     return open_by_api(prospect, sender, manual) if prospect.contact && prospect.window_open?
@@ -178,7 +194,7 @@ class SocialSelling::Cycle
 
   def sync_all
     sender = SocialSelling::Sender.new(setting)
-    prospects.where(status: %w[abordado respondeu abordagem_manual sem_janela triado erro]).find_each do |p|
+    prospects.where(status: %w[abordado respondeu abordagem_manual sem_janela triado erro conversa_existente ia_desativada]).find_each do |p|
       sync(p, sender)
     rescue StandardError => e
       Rails.logger.error("[SocialSelling] sync prospect=#{p.id.to_s.first(8)} #{e.class.name}")
@@ -193,7 +209,11 @@ class SocialSelling::Cycle
     if conv&.label_list&.include?(SocialSelling::Sender::LABEL) && prospect.status != 'ia_desativada' && SocialSellingProspect::ACTIVE.include?(prospect.status)
       prospect.status = 'ia_desativada'
       prospect.add_event('ia_desativada', 'Conversa com a etiqueta ia-desativada: nenhum envio automático')
+    elsif prospect.status == 'ia_desativada' && prospect.contact && !sender.ai_disabled?(prospect)
+      reactivate(prospect)
     end
+    return if SocialSelling::ExistingConversation.check!(setting, prospect, sender: sender)
+
     replied = prospect.last_incoming_at.present? && prospect.last_outgoing_at.present? && prospect.last_incoming_at > prospect.last_outgoing_at
     if replied && %w[abordado abordagem_manual sem_janela].include?(prospect.status) && prospect.approached_at.present?
       prospect.status = 'respondeu'
@@ -205,6 +225,16 @@ class SocialSelling::Cycle
     end
     check_outcome(prospect) if prospect.status == 'respondeu'
     prospect.save! if prospect.changed?
+  end
+
+  # A etiqueta ia-desativada saiu da conversa (alguém religou a IA): volta à situação de antes.
+  def reactivate(prospect)
+    replied = prospect.last_incoming_at.present? && prospect.last_outgoing_at.present? && prospect.last_incoming_at > prospect.last_outgoing_at
+    prospect.status = if prospect.approached_at.nil? then 'triado'
+                      elsif replied then 'respondeu'
+                      else 'abordado'
+                      end
+    prospect.add_event('ia_reativada', 'A IA foi religada nesta conversa')
   end
 
   # Mensagem nossa recusada pela Meta (status failed) -> erro visível; 3 seguidos pausam o ciclo.
@@ -239,13 +269,19 @@ class SocialSelling::Cycle
     SocialSelling::Pipeline.move(setting, prospect, out)
   end
 
-  # Até TRIAGES_PER_STEP triagens; quem espera a vez do navegador (1 leitura de perfil por minuto) não conta.
+  # Até TRIAGES_PER_STEP triagens. Quem espera a vez do navegador (1 leitura de perfil por minuto) não conta e a busca
+  # segue para os próximos pendentes (até TRIAGE_SCAN_MAX), que podem ser triados pela Graph API. Quem já tem conversa
+  # sai da fila sem gastar triagem.
   def triage_pending
     n = 0
-    prospects.where(status: 'pendente_triagem').order(:created_at).limit(TRIAGES_PER_STEP * 4).each do |p|
+    @triage_deferred = 0
+    sender = SocialSelling::Sender.new(setting)
+    prospects.where(status: 'pendente_triagem').order(:created_at).limit(TRIAGE_SCAN_MAX).each do |p|
       break if n >= TRIAGES_PER_STEP
+      next if SocialSelling::ExistingConversation.check!(setting, p, sender: sender)
 
-      n += 1 unless triage!(p).nil?
+      res = triage!(p)
+      res.nil? ? @triage_deferred += 1 : n += 1
     end
     n
   end
@@ -337,6 +373,7 @@ class SocialSelling::Cycle
     end
     return [:wait, "navegador pausado: #{SocialSelling::Browser.motivo_text(setting.state_for('browser')['motivo'])}"] if setting.browser_paused?
     return [:wait, "limite de #{setting[:browser_openings_per_day]} aberturas pelo navegador hoje"] if setting.browser_openings_left <= 0
+    return [:wait, 'aguardando a leitura das conversas do Direct (quem já conversa não recebe abertura)'] unless SocialSelling::DirectSync.fresh?(setting)
 
     [:ok, nil]
   end

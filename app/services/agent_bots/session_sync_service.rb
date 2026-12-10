@@ -197,7 +197,17 @@ module AgentBots
         content = content.gsub(/<[^>]*>/, '')
       end
 
-      content || ''
+      # Áudio/mídia: a transcrição (attachment.meta['transcribed_text']) ou um marcador, para o agente saber o que
+      # veio (antes só ia message.content, vazio num áudio).
+      parts = [content.to_s.strip.presence]
+      message.attachments.each do |attachment|
+        transcript = attachment.meta&.[]('transcribed_text').presence if attachment.respond_to?(:meta)
+        parts << if transcript then "[Áudio transcrito] #{transcript}"
+                 elsif attachment.audio? then '[áudio sem transcrição]'
+                 else "[#{attachment.file_type}]"
+                 end
+      end
+      parts.compact.join("\n\n")
     end
 
     def make_request(method, endpoint, body = nil, headers: nil)

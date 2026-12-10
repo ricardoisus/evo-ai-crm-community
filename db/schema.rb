@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_10_180000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_10_200000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1575,6 +1575,19 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_10_180000) do
     t.datetime "updated_at", null: false
     t.datetime "onboarding_pushed_at"
     t.index ["user_id"], name: "index_setup_survey_responses_on_user_id", unique: true
+  end
+
+  create_table "social_selling_direct_threads", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "inbox_id", null: false
+    t.string "username", null: false
+    t.string "full_name"
+    t.string "thread_key"
+    t.string "folder"
+    t.datetime "last_activity_at"
+    t.datetime "seen_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["inbox_id", "username"], name: "index_social_selling_direct_threads_on_inbox_id_and_username", unique: true
   end
 
   create_table "social_selling_prospects", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|

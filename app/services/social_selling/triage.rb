@@ -91,10 +91,24 @@ class SocialSelling::Triage
     sheet = profile['erro'] ? nil : @fetcher.contact_sheet(profile)
     content = [{ type: 'text', text: text + sheet_legend(sheet) }]
     content << { type: 'image_url', image_url: { url: sheet.data_url, detail: 'high' } } if sheet
-    result = SocialSelling::Llm.new(@setting).chat([{ role: 'system', content: PROMPT }, { role: 'user', content: content }],
-                                                   schema: SCHEMA, name: 'triagem')
+    llm = SocialSelling::Llm.new(@setting)
+    result = llm.chat([{ role: 'system', content: PROMPT }, { role: 'user', content: content }], schema: SCHEMA, name: 'triagem')
     base.merge(result).merge('sinais_texto' => SINAIS_REVENDA.select { |s| text.downcase.include?(s) })
-        .merge('mosaico' => sheet && { 'quadros' => sheet.captions.size, 'bytes' => sheet.bytesize }).compact
+        .merge('mosaico' => sheet && { 'quadros' => sheet.captions.size, 'bytes' => sheet.bytesize, 'largura' => sheet.width,
+                                       'altura' => sheet.height }.compact)
+        .merge('tokens' => tokens(llm.last_usage)).compact
+  end
+
+  # Consumo da chamada de triagem (medição pedida por Ricardo em 10/12/2026).
+  def tokens(usage)
+    return unless usage
+
+    {
+      'modelo' => @setting[:model].presence || 'gpt-5.4-mini', 'entrada' => usage['prompt_tokens'],
+      'saida' => usage['completion_tokens'], 'total' => usage['total_tokens'],
+      'entrada_em_cache' => usage.dig('prompt_tokens_details', 'cached_tokens'),
+      'raciocinio' => usage.dig('completion_tokens_details', 'reasoning_tokens')
+    }.compact
   end
 
   private
