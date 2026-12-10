@@ -83,6 +83,14 @@ RSpec.describe 'Social Selling: abertura e follow-up personalizados' do
       expect(described_class.invalid_reason(longa, **args)).to eq('paragrafos')
     end
 
+    it 'recusa vida pessoal e comentário sobre perfil privado; "Cristo" não é primeiro nome' do
+      args = { classe: 'inconclusivo', tipo: 'pessoal', name: 'Márcia', observacao: 'bio traz casada e perfil privado' }
+      text = "Oi, Márcia, tudo bem?\n\nVi que o perfil está privado e a bio traz apenas casada.\n\nHoje você trabalha com revendedoras?"
+      expect(described_class.invalid_reason(text, **args)).to eq('vida_pessoal')
+      expect(described_class.person_name(SocialSellingProspect.new(display_name: 'Cristo Leandro'))).to be_nil
+      expect(described_class.person_name(SocialSellingProspect.new(display_name: 'Márcia  Reis'))).to eq('Márcia')
+    end
+
     it 'quem já recruta revendedoras não é perguntado se trabalha com revendedoras' do
       text = "Oi, tudo bem?\n\nVi que vocês estão chamando novas revendedoras nos posts.\n\nHoje vocês trabalham com revendedoras?"
       expect(described_class.invalid_reason(text, classe: 'vende_com_revendedoras', tipo: 'marca_loja', name: nil,

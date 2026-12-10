@@ -43,8 +43,9 @@ class SocialSelling::OpeningWriter
     OBSERVAÇÃO OBRIGATÓRIA: uma frase com um fato real e específico do perfil (o que vende, linhas de produto, se chama
     revendedoras, cidade, marca citada na bio, o que o grid mostra), dita com naturalidade. Ex.: "Achei legal que vocês
     trabalham com uma variedade interessante de produtos, incluindo semijoias." ou "Vi que a empresa de vocês trabalha
-    com bastante produto, mas fiquei com uma dúvida." Nunca elogio vago ("perfil lindo"), nunca vida pessoal/família,
-    nunca inventar o que não está no material.
+    com bastante produto, mas fiquei com uma dúvida." Nunca elogio vago ("perfil lindo"), nunca vida pessoal/família/estado
+    civil/religião, nunca comentar que o perfil é privado ou tem pouca informação (aí fale do interesse no tema), nunca
+    inventar o que não está no material.
     PERGUNTA (último parágrafo, a ÚNICA pergunta além de "tudo bem?"), adaptada à classe da triagem:
     vende_sem_revenda ou inconclusivo = sobre o modelo de venda, ex. "Hoje vocês trabalham com revendedora?" ou "Hoje o
     pedido é diretamente com vocês ou vocês também trabalham com revendedor?" (a alternativa é permitida);
@@ -135,7 +136,8 @@ class SocialSelling::OpeningWriter
   # (L&A, Loja, Ateliê...), com 3+ letras, e não pode ser o próprio nome de marca do username.
   STORE_WORDS = /\A(loja|ateli[eê]|atelier|boutique|store|shop|moda|modas|semijoias|semi|joias|bijus?|bijuterias?|cosm[eé]ticos?|
                   lingerie|acess[oó]rios|variedades|cia|casa|espa[cç]o|studio|est[uú]dio|grupo|empresa|marca|oficial|
-                  the|by|sua|seu|meu|minha|revenda|consultora|distribuidora|atacado|incon)\z/ix
+                  the|by|sua|seu|meu|minha|revenda|consultora|distribuidora|atacado|incon|cristo|jesus|deus|dr|dra|
+                  pastora?|pr|profa?|eu|sou)\z/ix
   def self.person_name(prospect)
     raw = prospect.display_name.to_s.strip.split(/\s+/).first.to_s
     return nil unless raw.match?(/\A\p{L}[\p{L}'-]*\z/)
@@ -146,6 +148,9 @@ class SocialSelling::OpeningWriter
 
   # nil = válida; senão o motivo. Sem os parâmetros (edição na tela), só as regras de conteúdo e formato.
   WELCOME = /bem-vind|chegou por aqui|que bom ter voc/i
+  # vida pessoal/família/religião e detalhes de privacidade nunca entram na mensagem (pedido de Ricardo)
+  PERSONAL = /casad|marido|espos[ao]|\bfilh[oa]s?\b|fam[ií]lia|namorad|gr[aá]vid|\bm[aã]e\b|b[ií]blia|igreja|\bdeus\b|religi|
+              perfil\s+(est[aá]\s+)?(privado|fechado)/ix
 
   def self.invalid_reason(text, classe: nil, tipo: nil, name: :any, observacao: :any, welcome: nil)
     t = text.to_s.strip
@@ -164,6 +169,7 @@ class SocialSelling::OpeningWriter
 
     return 'tamanho' if t.length > (welcome ? 360 : 300)
     return 'arroba' if t.include?('@')
+    return 'vida_pessoal' if t.match?(PERSONAL)
     return 'boas_vindas_indevida' if !welcome && t.match?(WELCOME)
     return 'paragrafos' if paras.size > (welcome ? 4 : 3)
 
