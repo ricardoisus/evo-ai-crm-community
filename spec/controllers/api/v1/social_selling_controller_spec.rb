@@ -121,20 +121,25 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
       allow(SocialSelling::Gateway).to receive(:token).and_return('segredo')
     end
 
+    around { |ex| ClimateControl.modify(SOCIAL_SELLING_GATEWAY_URL: gw) { ex.run } }
+
     after { WebMock.reset! }
 
-    it 'salva a configuração nova e mostra a conexão sem expor o token' do
-      patch :update, params: { inbox_id: inbox.id, settings: { gateway_url: "#{gw}/", follower_sync_enabled: true, follower_sync_minutes: 15,
+    it 'salva a configuração nova e mostra a conexão sem expor o token; o endereço do gateway vem só do servidor' do
+      patch :update, params: { inbox_id: inbox.id, settings: { gateway_url: 'https://evil.example', follower_sync_enabled: true, follower_sync_minutes: 15,
                                                                follower_full_read_hours: 8, browser_openings_per_day: 25,
                                                                exclude_usernames: "@incon.assessoria, Incon.Oficial" } }, as: :json
       expect(response).to have_http_status(:ok)
       s = SocialSellingSetting.find_by(inbox_id: inbox.id)
-      expect(s.cfg).to include('gateway_url' => gw, 'follower_sync_enabled' => true, 'follower_sync_minutes' => 15,
+      expect(s.cfg).not_to have_key('gateway_url') # a tela não redireciona o token
+      expect(s.cfg).to include('follower_sync_enabled' => true, 'follower_sync_minutes' => 15,
                                'follower_full_read_hours' => 8.0, 'browser_openings_per_day' => 25,
                                'exclude_usernames' => %w[incon.assessoria incon.oficial], 'max_openings_per_day' => 30)
       data = response.parsed_body['data']
-      expect(data['settings']).to include('gateway_url' => gw, 'browser_openings_per_day' => 25)
-      expect(data['connection']['gateway']).to eq('configured' => true, 'url' => gw, 'token_set' => true, 'remote_login_url' => nil)
+      expect(data['settings']).to include('browser_openings_per_day' => 25)
+      expect(data['settings']).not_to have_key('gateway_url')
+      expect(data['connection']['gateway']).to eq('configured' => true, 'url' => gw, 'url_set' => true, 'token_set' => true,
+                                                  'remote_login_url' => nil)
       expect(response.body).not_to include('segredo')
 
       patch :update, params: { inbox_id: inbox.id, settings: { browser_openings_per_day: 500 } }, as: :json
@@ -158,9 +163,25 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
       expect(response).to have_http_status(:accepted)
     end
 
-    it 'sem gateway configurado, "ler seguidores agora" responde 409' do
-      post :sync_followers, params: { inbox_id: inbox.id }, as: :json
-      expect(response).to have_http_status(:conflict)
+    it 'sem gateway configurado (ou endereço http), "ler seguidores agora" responde 409' do
+      [nil, 'http://ig-gateway.test'].each do |url|
+        ClimateControl.modify(SOCIAL_SELLING_GATEWAY_URL: url) do
+          post :sync_followers, params: { inbox_id: inbox.id }, as: :json
+          expect(response).to have_http_status(:conflict)
+          get :show, params: { inbox_id: inbox.id }, as: :json
+          expect(response.parsed_body.dig('data', 'connection', 'gateway')).to include('configured' => false, 'url' => nil,
+                                                                                    'url_set' => url.present?)
+        end
+      end
+    end
+
+    it '"Enviar agora" não envia a conta da lista de exclusão' do
+      SocialSellingSetting.create!(inbox: inbox, config: { 'hours_start' => 0, 'hours_end' => 24, 'exclude_usernames' => ['ana'] })
+      p = SocialSellingProspect.create!(inbox_id: inbox.id, username: 'ana', status: 'triado', dossier: { 'decisao' => 'abordar' },
+                                        opening_message: "Oi!\n\nHoje você trabalha com revendedoras?")
+      expect { post :send_now, params: { inbox_id: inbox.id, id: p.id }, as: :json }.not_to have_enqueued_job(SocialSelling::OpenJob)
+      expect(response.parsed_body.dig('meta', 'result', 'action')).to eq('excluido')
+      expect(p.reload).to have_attributes(status: 'pulado', approached_at: nil)
     end
 
     it 'filtra por origem e situação, lista perdidos com motivo e data e "abordar mesmo assim" reabre' do

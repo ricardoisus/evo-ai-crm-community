@@ -41,7 +41,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
   def update
     attrs = params.require(:settings).permit(:enabled, :auto_approach, :hours_start, :hours_end, :max_openings_per_day,
                                              :max_followups_per_day, :followup_after_hours, :max_followups, :ig_business_id,
-                                             :model, :pipeline_id, :gateway_url, :follower_sync_enabled, :follower_sync_minutes,
+                                             :model, :pipeline_id, :follower_sync_enabled, :follower_sync_minutes,
                                              :follower_full_read_hours, :browser_openings_per_day, :exclude_usernames, :remote_login_url,
                                              opening_interval_min: [], followup_interval_min: [],
                                              followup_messages: %w[1 2 3], stage_ids: SocialSelling::Pipeline::STAGES,
@@ -226,7 +226,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
 
   # "Ler seguidores agora": leitura completa em segundo plano (leva ~30 s no navegador).
   def sync_followers
-    return conflict('Configure o endereço do navegador (gateway_url) e o token no servidor') unless SocialSelling::Gateway.configured?(@setting)
+    return conflict('Configure no servidor o endereço (SOCIAL_SELLING_GATEWAY_URL, https) e o token do navegador') unless SocialSelling::Gateway.configured?(@setting)
 
     SocialSelling::FollowerSyncJob.perform_later(@setting.inbox_id, true)
     success_response(data: connection_data(@setting), status: :accepted)
@@ -276,7 +276,6 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
                elsif %w[followup_after_hours follower_full_read_hours].include?(k) then v.to_f
                elsif k.end_with?('_interval_min') then Array(v).map(&:to_f).first(2)
                elsif %w[auto_approach follower_sync_enabled].include?(k) then ActiveModel::Type::Boolean.new.cast(v)
-               elsif k == 'gateway_url' then v.to_s.strip.chomp('/').presence
                elsif k == 'remote_login_url' then v.to_s.strip.presence
                elsif k == 'exclude_usernames'
                  (v.is_a?(Array) ? v : v.to_s.split(/[\s,;]+/)).map { |u| SocialSellingProspect.normalize(u) }.compact_blank.uniq
@@ -336,7 +335,8 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
     browser = setting.state_for('browser')
     sync = setting.state_for('follower_sync')
     {
-      gateway: { configured: SocialSelling::Gateway.configured?(setting), url: cfg['gateway_url'],
+      gateway: { configured: SocialSelling::Gateway.configured?(setting), url: SocialSelling::Gateway.base_url,
+                 url_set: ENV.fetch('SOCIAL_SELLING_GATEWAY_URL', '').strip.present?,
                  token_set: SocialSelling::Gateway.token.present?, remote_login_url: cfg['remote_login_url'] },
       browser: browser.slice('session', 'account', 'reachable', 'busy', 'checked_at', 'gateway_checked_at', 'last_error',
                              'last_error_at', 'paused_at', 'resumed_at', 'detail')
@@ -347,7 +347,8 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
                              'openings_limit' => cfg['browser_openings_per_day']),
       follower_sync: sync.slice('last_check_at', 'next_check_at', 'last_count', 'count_error', 'last_full_read_at',
                                 'last_full_read_count', 'known_count', 'pending_new', 'queue_size', 'last_imported',
-                                'total_imported', 'imported_at', 'last_result', 'last_error', 'last_error_at')
+                                'total_imported', 'imported_at', 'last_result', 'last_error', 'last_error_at',
+                                'last_partial_read_at', 'partial_reason', 'partial_count')
                          .merge('enabled' => cfg['follower_sync_enabled'] == true,
                                 'running' => (setting.state || {})['follower_sync_until'].present?,
                                 'next_full_read_at' => next_full_read_at(setting, sync))

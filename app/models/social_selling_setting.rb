@@ -18,8 +18,9 @@ class SocialSellingSetting < ApplicationRecord
     'stage_ids' => {},
     'notify_user_ids' => [],
     'sender_user_id' => nil,
-    # Seguidores e navegador do homelab (instagram-gateway). Token só em env SOCIAL_SELLING_GATEWAY_TOKEN.
-    'gateway_url' => nil,
+    # Seguidores e navegador do homelab (instagram-gateway): endereço e token só no servidor, em env
+    # SOCIAL_SELLING_GATEWAY_URL (origem https) e SOCIAL_SELLING_GATEWAY_TOKEN (ver SocialSelling::Gateway).
+    # Um 'gateway_url' antigo gravado na config é ignorado.
     # Tela remota do navegador (noVNC atrás do Cloudflare Access) aberta pelo botão "Entrar na conta".
     'remote_login_url' => nil,
     'follower_sync_enabled' => false,
@@ -38,7 +39,7 @@ class SocialSellingSetting < ApplicationRecord
   }.freeze
   EDITABLE = %w[auto_approach hours_start hours_end max_openings_per_day max_followups_per_day followup_after_hours
                 max_followups opening_interval_min followup_interval_min followup_messages ig_business_id model
-                pipeline_id stage_ids notify_user_ids gateway_url follower_sync_enabled follower_sync_minutes
+                pipeline_id stage_ids notify_user_ids follower_sync_enabled follower_sync_minutes
                 follower_full_read_hours exclude_usernames browser_openings_per_day remote_login_url].freeze
   COUNTER_KEYS = %w[day openings followups browser_openings consecutive_errors].freeze
 
@@ -189,7 +190,6 @@ class SocialSellingSetting < ApplicationRecord
     errors.add(:config, 'limite de aberturas pelo navegador inválido') unless c['browser_openings_per_day'].to_i.between?(0, 60)
     errors.add(:config, 'intervalo da leitura de seguidores inválido') unless c['follower_sync_minutes'].to_i.between?(5, 1440)
     errors.add(:config, 'intervalo da leitura completa inválido') unless c['follower_full_read_hours'].to_f.between?(1, 168)
-    errors.add(:config, 'endereço do gateway inválido') if c['gateway_url'].present? && !c['gateway_url'].to_s.match?(%r{\Ahttps?://[^\s/]+}i)
     errors.add(:config, 'endereço da tela remota inválido (use https://)') if c['remote_login_url'].present? &&
                                                                            !c['remote_login_url'].to_s.match?(%r{\Ahttps://[^\s/?#]+[^\s]*\z}i)
     errors.add(:config, 'contas excluídas inválidas') unless c['exclude_usernames'].is_a?(Array) && c['exclude_usernames'].size <= 100

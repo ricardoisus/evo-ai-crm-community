@@ -1,7 +1,10 @@
 # Cliente HTTP do instagram-gateway (homelab, IP residencial): o navegador real que lê seguidores, lê perfis e manda a
 # primeira DM do @incon.vendas sob comando da Evo (design de 10/12/2026, seção 5.1; contrato no README do serviço
-# evo-crm/services/instagram-gateway). Endereço em config gateway_url; token só em env SOCIAL_SELLING_GATEWAY_TOKEN
-# (web + sidekiq), nunca em log nem em resposta da API.
+# evo-crm/services/instagram-gateway). Endereço e token só no SERVIDOR (web + sidekiq), nunca na tela:
+#   SOCIAL_SELLING_GATEWAY_URL   origem HTTPS do gateway (ex.: https://ig-gateway.exemplo.com), sem usuário/senha,
+#                                query ou fragmento. É o único destino que recebe o Bearer: a config da caixa não
+#                                redireciona o token (revisão do PR #84). Ausente ou inválida = gateway não configurado.
+#   SOCIAL_SELLING_GATEWAY_TOKEN Bearer do gateway; nunca em log nem em resposta da API.
 #
 # Erros viram exceções com o código do gateway:
 #   Blocked (423 sessao_bloqueada, com motivo) -> pausar aberturas pelo navegador e avisar;
@@ -47,8 +50,27 @@ class SocialSelling::Gateway
     ENV.fetch('SOCIAL_SELLING_GATEWAY_TOKEN', '').presence
   end
 
-  def self.configured?(setting)
-    token.present? && setting[:gateway_url].present?
+  # Origem autorizada (URI) lida de SOCIAL_SELLING_GATEWAY_URL, ou nil se ausente/inválida: só https, com host, sem
+  # credenciais, query ou fragmento.
+  def self.base_uri
+    raw = ENV.fetch('SOCIAL_SELLING_GATEWAY_URL', '').to_s.strip.chomp('/')
+    return if raw.blank?
+
+    uri = URI.parse(raw)
+    return unless uri.is_a?(URI::HTTPS) && uri.host.present? && uri.userinfo.nil? && uri.query.nil? && uri.fragment.nil?
+
+    uri
+  rescue URI::InvalidURIError
+    nil
+  end
+
+  def self.base_url
+    base_uri&.to_s
+  end
+
+  # O argumento (configuração da caixa) é mantido por compatibilidade: o destino vem só do servidor.
+  def self.configured?(_setting = nil)
+    token.present? && base_uri.present?
   end
 
   def initialize(setting)
@@ -69,7 +91,8 @@ class SocialSelling::Gateway
     request(:post, '/session/confirm')
   end
 
-  # {count, followers: [{username, full_name, is_private, profile_pic_url}], read_at}
+  # {count, complete, motivo?, followers: [{username, full_name, is_private, profile_pic_url}], read_at}
+  # complete false (teto_atingido | paginacao_interrompida) = leitura parcial: a Evo não conclui a importação.
   def followers
     request(:get, '/followers', read_timeout: FOLLOWERS_TIMEOUT)
   end
@@ -88,9 +111,13 @@ class SocialSelling::Gateway
   private
 
   def request(verb, path, body: nil, read_timeout: READ_TIMEOUT)
-    raise Error, 'gateway_nao_configurado' unless configured?
+    base = self.class.base_uri
+    raise Error, 'gateway_nao_configurado' unless base && self.class.token.present?
 
-    uri = URI("#{@setting[:gateway_url].to_s.chomp('/')}#{path}")
+    uri = URI.parse("#{base.to_s.chomp('/')}#{path}")
+    # defesa extra: o Bearer só sai para a origem autorizada, por HTTPS
+    raise Error, 'gateway_destino_recusado' unless uri.is_a?(URI::HTTPS) && uri.host == base.host && uri.port == base.port
+
     req = (verb == :post ? Net::HTTP::Post : Net::HTTP::Get).new(uri)
     req['Authorization'] = "Bearer #{self.class.token}"
     req['Accept'] = 'application/json'
@@ -98,7 +125,7 @@ class SocialSelling::Gateway
       req['Content-Type'] = 'application/json'
       req.body = body.to_json
     end
-    res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https', open_timeout: OPEN_TIMEOUT,
+    res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: OPEN_TIMEOUT,
                                               read_timeout: read_timeout) { |http| http.request(req) }
     handle(res, verb)
   rescue Net::OpenTimeout, SocketError, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH => e

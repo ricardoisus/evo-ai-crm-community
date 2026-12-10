@@ -4,12 +4,15 @@
 # pedida ao navegador do homelab (GET /followers) só quando a contagem mudou desde a última leitura ou passaram
 # follower_full_read_hours (6), e só com a FILA VAZIA (regra de Ricardo, 10/12: ninguém pendente de triagem nem
 # triado esperando abertura). "Ler seguidores agora" (force) lê na hora.
-# Primeira leitura = importação completa: todos entram como seguidor_existente. Depois, quem não existe ainda entra
+# Primeira leitura = importação completa: todos entram como seguidor_existente. Só uma leitura com complete: true
+# (última página lida) conclui a importação e conta como leitura completa; uma leitura parcial (teto atingido ou
+# paginação interrompida) guarda quem foi lido, registra o motivo e lê de novo depois de PARTIAL_RETRY. Depois, quem não existe ainda entra
 # como novo_seguidor (pendente_triagem). exclude_usernames nunca entra.
 # Estado em settings.state['follower_sync']. Homelab inacessível/suspenso: registra e tenta no próximo ciclo, sem pausar.
 class SocialSelling::FollowerSync
   LOCK = 'follower_sync_until'.freeze
   LOCK_SECONDS = 15 * 60
+  PARTIAL_RETRY = 1.hour
 
   attr_reader :setting
 
@@ -54,6 +57,8 @@ class SocialSelling::FollowerSync
     changed = count.present? && sync['last_full_read_count'] != count
     stale = sync['last_full_read_at'].blank? || Time.zone.parse(sync['last_full_read_at']) < now - setting[:follower_full_read_hours].to_f.hours
     return save(sync, 'sem_mudanca') unless force || first || changed || stale
+    return save(sync, 'aguardando_releitura') if !force && sync['last_partial_read_at'].present? &&
+                                                 Time.zone.parse(sync['last_partial_read_at']) > now - PARTIAL_RETRY
     return save(sync, 'aguardando_fila') if sync['queue_size'].positive? && !force
     return save(sync, 'gateway_nao_configurado') unless SocialSelling::Gateway.configured?(setting)
     return save(sync, 'navegador_pausado') if setting.browser_paused?
@@ -65,11 +70,14 @@ class SocialSelling::FollowerSync
     data = SocialSelling::Gateway.new(setting).followers
     followers = Array(data['followers'])
     created = import(followers, first ? 'seguidor_existente' : 'novo_seguidor')
+    sync['total_imported'] = sync['total_imported'].to_i + created
+    return partial(sync, data, followers, created, now) unless data['complete'] == true
+
+    sync.merge!('last_partial_read_at' => nil, 'partial_reason' => nil, 'partial_count' => nil)
     sync.merge!('last_full_read_at' => now.iso8601, 'last_full_read_count' => count || data['count'],
                 'known_count' => data['count'] || followers.size, 'last_imported' => created, 'pending_new' => 0,
                 'last_error' => nil, 'last_error_at' => nil, 'queue_size' => queue_size)
     sync['imported_at'] ||= now.iso8601
-    sync['total_imported'] = sync['total_imported'].to_i + created
     save(sync, first ? 'importacao_inicial' : 'lido')
   rescue SocialSelling::Gateway::Blocked => e
     SocialSelling::Browser.block!(setting, e.motivo)
@@ -80,6 +88,15 @@ class SocialSelling::FollowerSync
   rescue SocialSelling::Gateway::Error => e
     sync.merge!('last_error' => e.code, 'last_error_at' => Time.current.iso8601)
     save(sync, e.is_a?(SocialSelling::Gateway::Unavailable) ? 'homelab_indisponivel' : 'erro')
+  end
+
+  # Leitura parcial: não conclui a importação nem marca leitura completa (known_count/last_full_read_* ficam como estão).
+  def partial(sync, data, followers, created, now)
+    sync.merge!('last_partial_read_at' => now.iso8601, 'partial_reason' => data['motivo'].presence || 'leitura_incompleta',
+                'partial_count' => followers.size, 'last_imported' => created, 'last_error' => nil, 'last_error_at' => nil,
+                'queue_size' => queue_size)
+    Rails.logger.warn("[SocialSelling] leitura de seguidores parcial caixa=#{setting.inbox_id.to_s.first(8)} motivo=#{sync['partial_reason']}")
+    save(sync, 'leitura_parcial')
   end
 
   def import(followers, origin)

@@ -12,6 +12,12 @@
 # browser_openings_per_day; 3) senão abordagem_manual (mensagem pronta para enviar à mão). Navegador pausado ou no
 # limite do dia: no ciclo automático a pessoa continua na fila (vai quando o navegador voltar/no dia seguinte), para não
 # despejar a fila em "enviar à mão" e arriscar mensagem dupla; pelo botão "Enviar agora" vira abordagem_manual.
+#
+# Revisão do PR #84 (10/12/2026): antes de qualquer envio (ciclo, OpenJob, "Enviar agora", follow-up) a conta não pode
+# estar em exclude_usernames, e antes de escolher o canal a conversa não pode ter a etiqueta ia-desativada (conferido
+# de novo quando o OpenJob executa e na conferência de um envio incerto). Pelo navegador, a reserva (approached_at) e o
+# estado recuperável verificando_envio são gravados JUNTOS, numa só atualização, antes do POST /messages: se o worker
+# cair durante o pedido, o próximo passo repete a mesma chave e o gateway devolve o resultado original.
 class SocialSelling::Cycle
   TRIAGES_PER_STEP = 3
   ERRORS_TO_PAUSE = 3
@@ -32,6 +38,7 @@ class SocialSelling::Cycle
 
     self.lease_held = true
     begin
+      skip_excluded
       sync_all
       triaged = triage_pending
       outcome = send_next
@@ -81,10 +88,13 @@ class SocialSelling::Cycle
   # browser_async: o botão da tela não espera os ~2 min do navegador (SocialSelling::OpenJob faz o envio).
   def open!(prospect, manual: false, browser_async: false)
     return result('ja_abordado', prospect.username, prospect) if prospect.approached_at.present?
+    return exclude!(prospect) if excluded?(prospect)
 
-    prospect.opening_message = SocialSelling::OpeningWriter.new(setting).call(prospect) if prospect.opening_message.blank?
     sender = SocialSelling::Sender.new(setting)
     sender.link(prospect)
+    return ai_disabled!(prospect) if sender.ai_disabled?(prospect)
+
+    prospect.opening_message = SocialSelling::OpeningWriter.new(setting).call(prospect) if prospect.opening_message.blank?
     return open_by_api(prospect, sender, manual) if prospect.contact && prospect.window_open?
 
     route, reason = browser_route
@@ -109,7 +119,8 @@ class SocialSelling::Cycle
 
   # Envio pelo navegador (ciclo, OpenJob ou nova tentativa de verificando_envio). A chave de idempotência é o id do
   # prospect: o gateway nunca manda duas vezes, mesmo que a Evo repita o pedido depois de um timeout.
-  def deliver_by_browser(prospect, manual: false)
+  # repeat: conferência de um pedido anterior (verificando_envio); sem repeat, a reserva acabou de ser gravada.
+  def deliver_by_browser(prospect, manual: false, repeat: false)
     setting.extend_lease!(BROWSER_LEASE) if lease_held
     res = SocialSelling::Gateway.new(setting).send_message(username: prospect.username, text: prospect.opening_message,
                                                            idempotency_key: prospect.id)
@@ -120,13 +131,13 @@ class SocialSelling::Cycle
     result('navegador_bloqueado', e.motivo, prospect)
   rescue SocialSelling::Gateway::Busy, SocialSelling::Gateway::Unavailable => e
     # em verificação, o envio original pode estar em curso ou já ter saído: continua verificando com a mesma chave
-    prospect.status == 'verificando_envio' ? prospect.touch : release_opening(prospect)
+    repeat ? prospect.touch : release_opening(prospect)
     busy = e.is_a?(SocialSelling::Gateway::Busy)
     result(busy ? 'navegador_ocupado' : 'navegador_indisponivel',
            busy ? 'o navegador está fazendo outra ação; tenta no próximo passo' : e.code, prospect)
   rescue SocialSelling::Gateway::Uncertain => e
     # o pedido pode ter chegado: a mesma chave é repetida nos próximos passos até o gateway dizer o que houve
-    first = prospect.status != 'verificando_envio'
+    first = !repeat
     prospect.status = 'verificando_envio'
     prospect.opening_channel = 'navegador'
     prospect.error_code = e.code.first(60)
@@ -259,14 +270,24 @@ class SocialSelling::Cycle
     prospect = prospects.where(status: 'verificando_envio').order(:updated_at).first
     return unless prospect && SocialSelling::Browser.usable?(setting)
 
-    res = deliver_by_browser(prospect)
+    sender = SocialSelling::Sender.new(setting)
+    sender.link(prospect)
+    stop = if excluded?(prospect) then 'excluido'
+           elsif sender.ai_disabled?(prospect) then 'ia_desativada'
+           end
+    return hold_verification(prospect, stop) if stop
+
+    res = deliver_by_browser(prospect, repeat: true)
     res unless %w[navegador_ocupado navegador_indisponivel].include?(res['action'])
   end
 
   def followup_due
     return if setting.counters['followups'].to_i >= setting[:max_followups_per_day].to_i
 
+    excluded = setting.excluded_usernames.to_set
     prospects.where(status: 'abordado').where.not(conversation_id: nil).order(:last_outgoing_at).each do |p|
+      next if excluded.include?(p.username) # lista de exclusão vale para qualquer envio
+
       if p.followups_sent >= setting[:max_followups].to_i
         p.status = 'perdido'
         p.outcome = 'perdido'
@@ -332,10 +353,56 @@ class SocialSelling::Cycle
 
   def open_by_browser(prospect, manual)
     prospect.save! if prospect.changed?
-    return result('ja_abordado', prospect.username, prospect) unless reserve(prospect)
+    return result('ja_abordado', prospect.username, prospect) unless reserve_for_browser(prospect)
 
     prospect.reload
     deliver_by_browser(prospect, manual: manual)
+  end
+
+  # Reserva + estado recuperável numa só atualização, ANTES do POST /messages (ver o cabeçalho).
+  def reserve_for_browser(prospect)
+    now = Time.current
+    SocialSellingProspect.where(id: prospect.id, approached_at: nil)
+                         .update_all(approached_at: now, status: 'verificando_envio', opening_channel: 'navegador',
+                                     error_code: nil, updated_at: now) == 1
+  end
+
+  def excluded?(prospect)
+    setting.excluded_usernames.include?(SocialSellingProspect.normalize(prospect.username))
+  end
+
+  def exclude!(prospect)
+    prospect.status = 'pulado'
+    prospect.add_event('excluido', 'Conta na lista de exclusão: nunca abordar')
+    prospect.save!
+    result('excluido', prospect.username, prospect)
+  end
+
+  def ai_disabled!(prospect)
+    prospect.status = 'ia_desativada'
+    prospect.add_event('ia_desativada', 'Conversa com a etiqueta ia-desativada: nenhuma abertura automática')
+    prospect.save!
+    result('ia_desativada', prospect.username, prospect)
+  end
+
+  # Quem entrou na lista de exclusão ainda na fila sai dela (inclusive quem esperava o OpenJob).
+  def skip_excluded
+    names = setting.excluded_usernames
+    return if names.empty?
+
+    prospects.where(username: names, approached_at: nil, status: SocialSellingProspect::QUEUE + %w[abordagem_manual sem_janela erro])
+             .find_each { |p| exclude!(p) }
+  end
+
+  # Conferência de um envio pelo navegador interrompida por exclusão/etiqueta: o pedido NÃO é repetido (poderia ser o
+  # primeiro a chegar ao gateway); a reserva fica e o envio fica para conferir no Instagram.
+  def hold_verification(prospect, stop)
+    prospect.status = stop == 'excluido' ? 'pulado' : 'ia_desativada'
+    prospect.opening_uncertain = true
+    why = stop == 'excluido' ? 'a conta entrou na lista de exclusão' : 'a conversa ganhou a etiqueta ia-desativada'
+    prospect.add_event(stop, "Conferência do envio pelo navegador interrompida: #{why}. Conferir no Instagram se a abertura saiu")
+    prospect.save!
+    result(stop, prospect.username, prospect)
   end
 
   def schedule_browser_open(prospect)

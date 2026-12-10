@@ -49,8 +49,7 @@ class SocialSelling::Sender
     return if prospect.opening_message.blank? || prospect.conversation.nil?
 
     conv = prospect.conversation
-    since = prospect.approached_at - 10.minutes
-    echo = conv.messages.outgoing.where('created_at >= ?', since).reorder(:created_at).first
+    echo = opening_echo(prospect, conv)
     if echo
       prospect.add_event('eco', 'A abertura enviada pelo navegador apareceu na conversa (eco da Meta)')
     else
@@ -65,6 +64,33 @@ class SocialSelling::Sender
     prospect.opening_injected_at = Time.current
   rescue StandardError => e
     Rails.logger.error("[SocialSelling] registrar abertura falhou prospect=#{prospect.id.to_s.first(8)} #{e.class.name}")
+  end
+
+  # Etiqueta ia-desativada em qualquer conversa do contato nesta caixa: nenhum envio automático.
+  def ai_disabled?(prospect)
+    return false unless prospect.contact
+
+    Conversation.where(inbox_id: @inbox.id, contact_id: prospect.contact.id).any? { |c| c.label_list.include?(LABEL) }
+  end
+
+  ECHO_BEFORE = 10.minutes # approached_at é gravado antes do envio; relógio da Meta pode vir um pouco antes
+  ECHO_AFTER = 1.hour      # o envio leva até ~2 min e o webhook pode atrasar
+
+  # O eco (is_echo) da abertura: pelo id quando houver (mensagem já ligada ao prospect ou registrada por nós), senão
+  # mensagem de SAÍDA com o mesmo texto da abertura, na janela do envio. Resposta de atendente com outro texto não conta.
+  def opening_echo(prospect, conv)
+    outgoing = conv.messages.outgoing
+    by_id = outgoing.find_by(id: prospect.last_message_id) if prospect.last_message_id.present?
+    by_id ||= outgoing.find_by(source_id: "social_selling_navegador:#{prospect.id}")
+    return by_id if by_id
+
+    wanted = self.class.comparable(prospect.opening_message)
+    outgoing.where(created_at: (prospect.approached_at - ECHO_BEFORE)..(prospect.approached_at + ECHO_AFTER))
+            .reorder(:created_at).detect { |m| self.class.comparable(m.content) == wanted }
+  end
+
+  def self.comparable(text)
+    text.to_s.unicode_normalize(:nfc).gsub(/\r\n?/, "\n").split("\n").map(&:strip).join("\n").strip
   end
 
   def deliver(prospect, text)

@@ -67,6 +67,8 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
     travel_to noon
   end
 
+  around { |ex| ClimateControl.modify(SOCIAL_SELLING_GATEWAY_URL: GW) { ex.run } }
+
   after { WebMock.reset! }
 
   describe SocialSelling::Gateway do
@@ -123,7 +125,7 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
     it 'primeira execução importa todos como seguidor_existente, sem as contas excluídas' do
       setting.update!(config: setting.config.merge('exclude_usernames' => ['@incon.assessoria']))
       stub_count(3)
-      stub_request(:get, "#{GW}/followers").to_return(json({ count: 3, followers: followers, read_at: noon.iso8601 }))
+      stub_request(:get, "#{GW}/followers").to_return(json({ count: 3, complete: true, followers: followers, read_at: noon.iso8601 }))
       st = sync.call
       expect(st).to include('last_result' => 'importacao_inicial', 'last_imported' => 2, 'known_count' => 3, 'last_count' => 3)
       list = SocialSellingProspect.where(inbox: box).order(:username)
@@ -136,7 +138,7 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
 
     it 'depois só lê de novo quando a contagem muda, com a fila vazia; novos entram como novo_seguidor' do
       stub_count(3)
-      stub_request(:get, "#{GW}/followers").to_return(json({ count: 3, followers: followers.first(2), read_at: noon.iso8601 }))
+      stub_request(:get, "#{GW}/followers").to_return(json({ count: 3, complete: true, followers: followers.first(2), read_at: noon.iso8601 }))
       sync.call
       SocialSellingProspect.update_all(status: 'abordado', approached_at: noon) # fila vazia
 
@@ -147,7 +149,7 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
       travel_to noon + 22.minutes
       stub_count(4)
       stub_request(:get, "#{GW}/followers")
-        .to_return(json({ count: 4, followers: followers.first(2) + [{ username: 'carla.joias', full_name: 'Carla' }], read_at: noon.iso8601 }))
+        .to_return(json({ count: 4, complete: true, followers: followers.first(2) + [{ username: 'carla.joias', full_name: 'Carla' }], read_at: noon.iso8601 }))
       st = SocialSelling::FollowerSync.new(setting.reload).call
       expect(st['last_result']).to eq('lido')
       carla = SocialSellingProspect.find_by(username: 'carla.joias')
@@ -158,7 +160,7 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
 
     it 'fila primeiro: com gente na fila não pede a lista, mas continua contando; o botão força' do
       stub_count(3)
-      stub_request(:get, "#{GW}/followers").to_return(json({ count: 3, followers: followers.first(2), read_at: noon.iso8601 }))
+      stub_request(:get, "#{GW}/followers").to_return(json({ count: 3, complete: true, followers: followers.first(2), read_at: noon.iso8601 }))
       sync.call # importação: 2 pendentes de triagem = fila cheia
       travel_to noon + 11.minutes
       stub_count(5)
@@ -193,7 +195,7 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
     it 'o job roda só no intervalo de cada caixa e respeita o desligamento da detecção' do
       setting
       stub_count(3)
-      stub_request(:get, "#{GW}/followers").to_return(json({ count: 3, followers: followers.first(2), read_at: noon.iso8601 }))
+      stub_request(:get, "#{GW}/followers").to_return(json({ count: 3, complete: true, followers: followers.first(2), read_at: noon.iso8601 }))
       SocialSelling::FollowerSyncJob.perform_now
       SocialSelling::FollowerSyncJob.perform_now
       expect(a_request(:get, %r{#{GRAPH}/17841\?})).to have_been_made.once
@@ -348,9 +350,10 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
     end
 
     it '3) navegador não configurado -> abordagem_manual com a mensagem pronta' do
-      setting.update!(config: setting.config.merge('gateway_url' => nil))
       p = queued
-      expect(SocialSelling::Cycle.new(setting.reload).open!(p)['action']).to eq('abordagem_manual')
+      ClimateControl.modify(SOCIAL_SELLING_GATEWAY_URL: nil) do
+        expect(SocialSelling::Cycle.new(setting.reload).open!(p)['action']).to eq('abordagem_manual')
+      end
       expect(p.reload.status).to eq('abordagem_manual')
     end
 
@@ -435,7 +438,7 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
 
       stub_request(:get, "#{GW}/status").to_return(json({ session: 'ok', account: 'incon.vendas', busy: false }))
       stub_request(:get, %r{#{GRAPH}/17841\?.*fields=followers_count}).to_return(json({ followers_count: 0 }))
-      stub_request(:get, "#{GW}/followers").to_return(json({ count: 0, followers: [] }))
+      stub_request(:get, "#{GW}/followers").to_return(json({ count: 0, complete: true, followers: [] }))
       travel_to noon + 3.minutes
       SocialSelling::FollowerSyncJob.perform_now
       expect(setting.reload.browser_paused?).to be(false)
@@ -557,6 +560,228 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
       expect(SocialSelling::Decision.call(base.merge('categoria' => 'Agência de marketing')).first).to be(false)
       expect(SocialSelling::Decision.call(base.merge('nome_perfil' => 'Tráfego Pago com a Bia')).first).to be(false)
       expect(SocialSelling::Decision.call(base.merge('nome_perfil' => 'Ana Souza')).first).to be(true)
+    end
+  end
+
+  describe 'revisão dos PRs (etapa 6)' do
+    describe 'destino do token do gateway' do
+      it 'o Bearer só vai para a origem HTTPS do servidor (SOCIAL_SELLING_GATEWAY_URL), nunca para a URL da tela' do
+        setting.update_columns(config: setting.config.merge('gateway_url' => 'https://evil.example'))
+        stub_request(:get, "#{GW}/status").to_return(json({ session: 'ok', account: 'incon.vendas', busy: false }))
+        evil = stub_request(:any, /evil\.example/)
+        expect(SocialSelling::Gateway.new(setting.reload).status['session']).to eq('ok')
+        expect(evil).not_to have_been_requested
+        expect(SocialSelling::Gateway.base_url).to eq(GW)
+      end
+
+      it 'recusa http, credenciais na URL e endereço sem host antes de montar a requisição' do
+        ['http://ig-gateway.test', 'https://user:pass@ig-gateway.test', 'ig-gateway.test', 'https://', 'ftp://ig-gateway.test',
+         'https://ig-gateway.test/?x=1', ''].each do |bad|
+          ClimateControl.modify(SOCIAL_SELLING_GATEWAY_URL: bad) do
+            expect(SocialSelling::Gateway.configured?(setting)).to be(false)
+            expect { SocialSelling::Gateway.new(setting).status }
+              .to raise_error(SocialSelling::Gateway::Error) { |e| expect(e.code).to eq('gateway_nao_configurado') }
+          end
+        end
+        expect(a_request(:any, /ig-gateway\.test/)).not_to have_been_made
+      end
+    end
+
+    describe 'etiqueta ia-desativada no envio pelo navegador' do
+      def labeled_conversation
+        contact, ci = ig_contact('ana.semijoias')
+        conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
+        conv.messages.create!(inbox: box, message_type: :incoming, content: 'Oi', sender: contact, created_at: noon - 3.days)
+        conv.add_labels(['ia-desativada'])
+        conv
+      end
+
+      it 'conversa etiquetada e janela fechada: não escolhe o navegador nem manda nada' do
+        stub_send
+        labeled_conversation
+        p = queued
+        res = cycle.open!(p)
+        expect(res['action']).to eq('ia_desativada')
+        expect(p.reload).to have_attributes(status: 'ia_desativada', approached_at: nil)
+        expect(a_request(:post, "#{GW}/messages")).not_to have_been_made
+      end
+
+      it 'etiqueta colocada depois do "Enviar agora": o OpenJob confere de novo e não envia' do
+        stub_send
+        p = queued
+        expect(cycle.open!(p, manual: true, browser_async: true)['action']).to eq('abertura_agendada')
+        labeled_conversation
+        SocialSelling::OpenJob.perform_now(p.id)
+        expect(a_request(:post, "#{GW}/messages")).not_to have_been_made
+        expect(p.reload).to have_attributes(status: 'ia_desativada', approached_at: nil)
+      end
+
+      it 'etiqueta durante a conferência de um envio: não repete o pedido e pede conferência manual' do
+        stub_send
+        p = queued(status: 'verificando_envio', approached_at: noon - 5.minutes, opening_channel: 'navegador')
+        labeled_conversation
+        SocialSelling::Cycle.new(setting.reload).step
+        expect(a_request(:post, "#{GW}/messages")).not_to have_been_made
+        expect(p.reload).to have_attributes(status: 'ia_desativada', opening_uncertain: true)
+        expect(p.approached_at).to be_present
+      end
+    end
+
+    describe 'reserva e estado recuperável antes de chamar o gateway' do
+      it 'grava approached_at e verificando_envio juntos antes do POST' do
+        p = queued
+        seen = nil
+        stub_request(:post, "#{GW}/messages").to_return do |_req|
+          row = SocialSellingProspect.find(p.id)
+          seen = [row.status, row.approached_at.present?, row.opening_channel]
+          json({ status: 'enviado', thread_id: '1' })
+        end
+        cycle.open!(p)
+        expect(seen).to eq(['verificando_envio', true, 'navegador'])
+        expect(p.reload.status).to eq('abordado')
+      end
+
+      it 'worker cai durante o POST: o próximo passo retoma com a mesma chave' do
+        crash = Class.new(Exception) # rubocop:disable Lint/InheritException
+        p = queued
+        stub_request(:post, "#{GW}/messages").to_raise(crash).then.to_return(json({ status: 'enviado', thread_id: '8' }))
+        expect { cycle.open!(p) }.to raise_error(crash)
+        expect(p.reload).to have_attributes(status: 'verificando_envio', opening_channel: 'navegador')
+        expect(p.approached_at).to be_present
+
+        setting.release_lease!
+        res = SocialSelling::Cycle.new(setting.reload).step
+        expect(res['action']).to eq('abertura')
+        expect(p.reload).to have_attributes(status: 'abordado', browser_thread_id: '8')
+        keys = []
+        expect(a_request(:post, "#{GW}/messages").with { |req| keys << JSON.parse(req.body)['idempotency_key'] }).to have_been_made.twice
+        expect(keys.uniq).to eq([p.id])
+      end
+
+      it 'navegador ocupado ou fora na primeira tentativa: nada saiu, a reserva é desfeita' do
+        stub_request(:post, "#{GW}/messages").to_return(json({ erro: 'ocupado' }, 409))
+        p = queued
+        expect(cycle.open!(p)['action']).to eq('navegador_ocupado')
+        expect(p.reload).to have_attributes(status: 'triado', approached_at: nil, opening_channel: nil)
+      end
+    end
+
+    describe 'eco da abertura na conversa' do
+      def browser_opened
+        stub_send(thread_id: '1')
+        p = queued
+        cycle.open!(p)
+        p.reload
+      end
+
+      def echo_conversation
+        contact, ci = ig_contact('ana.semijoias') # fase 0: o eco cria contato com social_instagram_user_name + conversa
+        Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
+      end
+
+      it 'resposta de atendente com outro conteúdo não é tomada como eco' do
+        p = browser_opened
+        conv = echo_conversation
+        conv.messages.create!(inbox: box, message_type: :outgoing, content: 'Oi! Sou a Júlia do time.', sender: user)
+        SocialSelling::Cycle.new(setting.reload).step
+        p.reload
+        expect(p.events.map { |e| e['type'] }).to include('abertura_registrada')
+        expect(p.events.map { |e| e['type'] }).not_to include('eco')
+        injected = conv.messages.outgoing.find_by(source_id: "social_selling_navegador:#{p.id}")
+        expect(injected.content).to eq(opening)
+        expect(p.last_message_id).to eq(injected.id)
+      end
+
+      it 'eco com o mesmo texto (quebras de linha normalizadas) na janela da abertura é aceito' do
+        p = browser_opened
+        conv = echo_conversation
+        conv.messages.create!(inbox: box, message_type: :outgoing, content: 'Resposta antiga', sender: user, created_at: noon - 2.minutes)
+        echo = conv.messages.create!(inbox: box, message_type: :outgoing, content: "#{opening.gsub("\n", "\r\n")}  ", source_id: 'mid.eco')
+        SocialSelling::Cycle.new(setting.reload).step
+        p.reload
+        expect(p.events.map { |e| e['type'] }).to include('eco')
+        expect(p.last_message_id).to eq(echo.id)
+        expect(conv.messages.outgoing.count).to eq(2)
+      end
+
+      it 'mensagem igual muito antes da abertura não é o eco' do
+        p = browser_opened
+        conv = echo_conversation
+        conv.messages.create!(inbox: box, message_type: :outgoing, content: opening, source_id: 'mid.velho', created_at: noon - 3.days)
+        SocialSelling::Cycle.new(setting.reload).step
+        expect(p.reload.events.map { |e| e['type'] }).to include('abertura_registrada')
+      end
+    end
+
+    describe 'contas excluídas antes de qualquer envio' do
+      def exclude!(name)
+        setting.update!(config: setting.config.merge('exclude_usernames' => [name]))
+      end
+
+      it 'quem já estava na fila não é aberto pelo ciclo e sai da fila' do
+        stub_send
+        p = queued
+        exclude!('Ana.Semijoias')
+        SocialSelling::Cycle.new(setting.reload).step
+        expect(a_request(:post, "#{GW}/messages")).not_to have_been_made
+        expect(p.reload).to have_attributes(status: 'pulado', approached_at: nil)
+        expect(p.events.last['type']).to eq('excluido')
+      end
+
+      it '"Enviar agora" e OpenJob já agendado também respeitam a lista' do
+        stub_send
+        p = queued
+        expect(cycle.open!(p, manual: true, browser_async: true)['action']).to eq('abertura_agendada')
+        exclude!('ana.semijoias')
+        SocialSelling::OpenJob.perform_now(p.id)
+        expect(a_request(:post, "#{GW}/messages")).not_to have_been_made
+        expect(p.reload.status).to eq('pulado')
+
+        other = queued(username: 'bia')
+        exclude!('bia')
+        expect(SocialSelling::Cycle.new(setting.reload).open!(other, manual: true)['action']).to eq('excluido')
+      end
+
+      it 'follow-up também não sai para conta excluída' do
+        contact, ci = ig_contact('ana.semijoias')
+        conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
+        conv.messages.create!(inbox: box, message_type: :incoming, content: 'Oi', sender: contact, created_at: noon - 20.hours)
+        p = queued(status: 'abordado', approached_at: noon - 19.hours, last_outgoing_at: noon - 19.hours,
+                   last_incoming_at: noon - 20.hours, conversation: conv, contact: contact, opening_channel: 'api')
+        exclude!('ana.semijoias')
+        SocialSelling::Cycle.new(setting.reload).step
+        expect(p.reload.followups_sent).to eq(0)
+        expect(conv.messages.outgoing.count).to eq(0)
+      end
+    end
+
+    describe 'leitura de seguidores incompleta' do
+      let(:sync) { SocialSelling::FollowerSync.new(setting.reload) }
+
+      before { stub_request(:get, %r{#{GRAPH}/17841\?.*fields=followers_count}).to_return(json({ followers_count: 3, id: '17841' })) }
+
+      it 'importação inicial só conclui com complete: true; parcial guarda o que leu e lê de novo depois' do
+        stub_request(:get, "#{GW}/followers")
+          .to_return(json({ count: 1, complete: false, motivo: 'teto_atingido', followers: [{ username: 'ana.semijoias' }] }))
+          .then.to_return(json({ count: 3, complete: true, followers: [{ username: 'ana.semijoias' }, { username: 'bia' }, { username: 'carla' }] }))
+        st = sync.call
+        expect(st).to include('last_result' => 'leitura_parcial', 'partial_reason' => 'teto_atingido')
+        expect(st['imported_at']).to be_nil
+        expect(st['last_full_read_at']).to be_nil
+        expect(st['known_count']).to be_nil
+        expect(SocialSellingProspect.where(inbox: box).pluck(:origin)).to eq(['seguidor_existente'])
+
+        SocialSellingProspect.update_all(status: 'abordado', approached_at: noon) # fila vazia
+        travel_to noon + 11.minutes
+        expect(SocialSelling::FollowerSync.new(setting.reload).call['last_result']).to eq('aguardando_releitura')
+        travel_to noon + 61.minutes
+        st = SocialSelling::FollowerSync.new(setting.reload).call
+        expect(st['last_result']).to eq('importacao_inicial')
+        expect(st['imported_at']).to be_present
+        expect(st['partial_reason']).to be_nil
+        expect(SocialSellingProspect.where(inbox: box).pluck(:origin).uniq).to eq(['seguidor_existente']) # ninguém vira "novo"
+        expect(SocialSellingProspect.where(inbox: box).count).to eq(3)
+      end
     end
   end
 end
