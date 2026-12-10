@@ -66,6 +66,7 @@ class SocialSelling::FollowupWriter
     return 'paragrafos' if paras.size > 3
     return 'emoji' if t.scan(/\p{Extended_Pictographic}/).size > 1
     return 'arroba' if t.include?('@')
+    return 'vida_pessoal' if t.match?(SocialSelling::OpeningWriter::PERSONAL)
     return 'pergunta_ja_respondida' if classe == 'vende_com_revendedoras' && t.match?(SocialSelling::OpeningWriter::ALREADY_ANSWERED)
     return 'uma_pergunta_no_fim' if questions > 1 || (questions == 1 && !t.end_with?('?'))
     return 'sem_pergunta' if questions.zero? && number.to_i < 3
