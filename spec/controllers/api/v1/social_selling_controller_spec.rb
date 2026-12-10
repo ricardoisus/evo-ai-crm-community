@@ -191,7 +191,8 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
 
     it '"Enviar agora" não envia a conta da lista de exclusão' do
       SocialSellingSetting.create!(inbox: inbox, config: { 'hours_start' => 0, 'hours_end' => 24, 'exclude_usernames' => ['ana'] })
-      p = SocialSellingProspect.create!(inbox_id: inbox.id, username: 'ana', status: 'triado', dossier: { 'decisao' => 'abordar' },
+      p = SocialSellingProspect.create!(inbox_id: inbox.id, username: 'ana', status: 'triado',
+                                        dossier: { 'decisao' => 'abordar', 'abertura_versao' => SocialSelling::OpeningWriter::VERSION },
                                         opening_message: "Oi!\n\nHoje você trabalha com revendedoras?")
       expect { post :send_now, params: { inbox_id: inbox.id, id: p.id }, as: :json }.not_to have_enqueued_job(SocialSelling::OpenJob)
       expect(response.parsed_body.dig('meta', 'result', 'action')).to eq('excluido')
@@ -229,7 +230,8 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
 
     it '"Enviar agora" sem janela e com navegador agenda o envio em segundo plano; envio incerto é conferido' do
       SocialSellingSetting.create!(inbox: inbox, config: { 'gateway_url' => gw, 'hours_start' => 0, 'hours_end' => 24 })
-      p = SocialSellingProspect.create!(inbox_id: inbox.id, username: 'ana', status: 'triado', dossier: { 'decisao' => 'abordar' },
+      p = SocialSellingProspect.create!(inbox_id: inbox.id, username: 'ana', status: 'triado',
+                                        dossier: { 'decisao' => 'abordar', 'abertura_versao' => SocialSelling::OpeningWriter::VERSION },
                                         opening_message: "Oi!\n\nHoje você trabalha com revendedoras?")
       expect { post :send_now, params: { inbox_id: inbox.id, id: p.id }, as: :json }.to have_enqueued_job(SocialSelling::OpenJob).with(p.id)
       expect(response.parsed_body.dig('meta', 'result', 'action')).to eq('abertura_agendada')

@@ -51,6 +51,8 @@ RSpec.describe SocialSelling::Cycle do
     allow(AgentBotListener.instance).to receive(:message_created)
     allow_any_instance_of(SocialSelling::Triage).to receive(:call).and_return(dossier)
     allow_any_instance_of(SocialSelling::OpeningWriter).to receive(:call).and_return(opening)
+    allow_any_instance_of(SocialSelling::FollowupWriter).to receive(:call)
+      .and_return("Retomando por aqui, Ricardo.\n\nHoje você trabalha com revendedoras?")
     travel_to noon
   end
 

@@ -2,23 +2,15 @@ require 'rails_helper'
 
 RSpec.describe 'Social Selling: regras' do
   describe SocialSelling::OpeningWriter do
-    it 'aceita a abertura aprovada por Ricardo' do
+    it 'aceita a abertura aprovada por Ricardo (edição na tela: só conteúdo e formato)' do
       text = "Oi, Ana!\n\nVi que você chegou por aqui, seja muito bem-vinda!\n\nHoje você trabalha com revendedoras?"
       expect(described_class.invalid_reason(text)).to be_nil
     end
 
-    it 'recusa alternativa, pergunta fora do tema, conteúdo proibido e texto sem parágrafos' do
-      expect(described_class.invalid_reason("Oi!\n\nHoje você trabalha com revendedoras ou ainda não?")).to eq('alternativa')
+    it 'recusa pergunta fora do tema, conteúdo proibido e texto sem parágrafos' do
       expect(described_class.invalid_reason("Oi!\n\nTudo bem com você?")).to eq('pergunta_fora_do_tema')
       expect(described_class.invalid_reason("Oi!\n\nTemos reunião amanhã.\n\nHoje você trabalha com revendedoras?")).to eq('conteudo_proibido')
       expect(described_class.invalid_reason('Oi! Hoje você trabalha com revendedoras?')).to eq('sem_paragrafos')
-    end
-
-    it 'texto padrão de boas-vindas para novo seguidor' do
-      p = SocialSellingProspect.new(username: 'x', origin: 'novo_seguidor', display_name: 'Carla Souza')
-      text = described_class.default_text(p)
-      expect(text).to start_with("Oi, Carla!\n\n")
-      expect(described_class.invalid_reason(text)).to be_nil
     end
   end
 
@@ -73,6 +65,5 @@ RSpec.describe SocialSelling::Triage do
     dossier = described_class.new(setting).call(p)
     expect(dossier['fonte']).to eq('simulacao')
     expect(dossier['decisao']).to eq('abordar')
-    expect(SocialSelling::OpeningWriter.default_text(p)).to include('Vi que você chegou por aqui')
   end
 end

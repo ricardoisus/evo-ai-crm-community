@@ -64,6 +64,8 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
     allow(SocialSelling::Gateway).to receive(:token).and_return('segredo-do-gateway')
     allow(SocialSelling::ProfileFetcher).to receive(:token).and_return('graph-token')
     allow_any_instance_of(SocialSelling::OpeningWriter).to receive(:call).and_return(opening)
+    allow_any_instance_of(SocialSelling::FollowupWriter).to receive(:call)
+      .and_return("Retomando por aqui, Ricardo.\n\nHoje você trabalha com revendedoras?")
     # conversas do Direct já lidas (sem ninguém nelas): ver spec/services/social_selling/existing_conversation_spec.rb
     allow(SocialSelling::DirectSync).to receive(:fresh?).and_return(true)
     allow_any_instance_of(SocialSelling::DirectSync).to receive(:call)
