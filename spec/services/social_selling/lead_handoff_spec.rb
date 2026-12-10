@@ -189,12 +189,37 @@ RSpec.describe SocialSelling::LeadHandoff do
       msg(:incoming, t0 + 8.minutes, 'carla@exemplo.com')
       at = t0 + 9.minutes
       handoff(at).watch!
-      4.times do
+      6.times do
         handoff(at).update_email!
         at += 20.minutes
       end
-      expect(st['email_update']).to include('status' => 'falhou', 'tries' => 3)
+      expect(st['email_update']).to include('status' => 'falhou', 'tries' => 5)
       expect(conversation.messages.where(private: true).last.content).to include('Atualize o e-mail à mão')
+    end
+
+    it 'TLS travado: insiste por ~30 min (gravar o e-mail é seguro de repetir) e só então avisa' do
+      calls = 0
+      stub_request(:post, HOOK).with { |r| r.body.include?('atualizar_email') }.to_return do
+        calls += 1
+        raise Net::OpenTimeout
+      end
+      msg(:incoming, t0 + 8.minutes, 'carla@exemplo.com')
+      at = t0 + 9.minutes
+      handoff(at).watch! # detecta
+      (0..31).each { |m| handoff(at + m.minutes).watch! }
+      expect(calls).to eq(6)
+      expect(st['email_update']).to include('status' => 'falhou', 'tries' => 5)
+      expect(conversation.messages.where(private: true).last.content).to include('Atualize o e-mail à mão', '6 tentativas')
+    end
+
+    it 'dados inválidos (422): não adianta repetir' do
+      stub_request(:post, HOOK).with { |r| r.body.include?('atualizar_email') }
+                               .to_return(status: 422, body: { ok: false, motivo: 'dados_invalidos' }.to_json,
+                                          headers: { 'Content-Type' => 'application/json' })
+      msg(:incoming, t0 + 8.minutes, 'carla@exemplo.com')
+      handoff(t0 + 9.minutes).watch!
+      handoff(t0 + 9.minutes).watch!
+      expect(st['email_update']).to include('status' => 'falhou')
     end
   end
 
@@ -211,17 +236,91 @@ RSpec.describe SocialSelling::LeadHandoff do
     expect(conversation.messages.where(private: true).last.content).to start_with('[TESTE] [IA] Lead enviado')
   end
 
-  it 'falha de rede antes do n8n: tenta de novo; erro definitivo avisa e mantém a IA ligada' do
-    stub_request(:post, HOOK).to_raise(Errno::ECONNREFUSED)
-    handoff(t0).register!(lead_args.merge('email' => 'carla@exemplo.com'))
-    handoff(t0).deliver!('deliver')
-    expect(st).to include('status' => 'enviando', 'last_error' => 'econnrefused')
-    handoff(t0 + 1.minute).watch!
-    handoff(t0 + 4.minutes).watch!
-    expect(st).to include('status' => 'erro')
-    expect(conversation.reload.label_list).to be_empty
-    expect(conversation.messages.where(private: true).last.content).to include('NÃO chegou ao time comercial')
-    expect(handoff(t0 + 5.minutes).register!('email' => 'x@y.com')).to include(status: 'erro')
+  # Etapa 11 (10/12/2026): os containers do Swarm às vezes travam no TLS com o n8n. Falha antes de a requisição sair
+  # (conexão/TLS) é segura de repetir: insiste por ~30 min (1, 2, 4, 8 e 15 min) e só então avisa a equipe.
+  describe 'novas tentativas do envio ao n8n' do
+    def deliver_attempts(start)
+      at = start
+      SocialSelling::LeadHandoff::DELIVERY_RETRIES.each do |wait|
+        at += wait
+        handoff(at - 10.seconds).watch! # antes da hora: nada
+        handoff(at).watch!
+      end
+      at
+    end
+
+    it 'falha na conexão/TLS: tenta 6 vezes em ~30 min, sem lead duplicado, e só então avisa (IA segue ligada)' do
+      stub_request(:post, HOOK).to_raise(Net::OpenTimeout)
+      handoff(t0).register!(lead_args.merge('email' => 'carla@exemplo.com'))
+      handoff(t0).deliver!('deliver')
+      expect(st).to include('status' => 'enviando', 'last_error' => 'open_timeout', 'attempts' => 1)
+      expect(Time.zone.parse(st['retry_at'])).to eq(t0 + 1.minute)
+      expect(SocialSelling::LeadHandoff::DELIVERY_RETRIES.sum).to eq(30.minutes)
+
+      last = deliver_attempts(t0)
+      expect(a_request(:post, HOOK)).to have_been_made.times(6)
+      expect(last).to eq(t0 + 30.minutes)
+      expect(st).to include('status' => 'erro', 'attempts' => 6)
+      expect(conversation.reload.label_list).to be_empty
+      note = conversation.messages.where(private: true).last.content
+      expect(note).to include('NÃO chegou ao time comercial', '6 tentativas')
+      expect(handoff(last + 1.minute).register!('email' => 'x@y.com')).to include(status: 'erro')
+    end
+
+    it 'a conexão volta no meio: envia uma vez e para de tentar' do
+      calls = 0
+      stub_request(:post, HOOK).to_return do |req|
+        calls += 1
+        raise Net::OpenTimeout if calls < 3
+
+        bodies << JSON.parse(req.body)
+        { status: 200, body: { ok: true }.to_json, headers: { 'Content-Type' => 'application/json' } }
+      end
+      handoff(t0).register!(lead_args.merge('email' => 'carla@exemplo.com'))
+      handoff(t0).deliver!('deliver')
+      deliver_attempts(t0)
+      expect(calls).to eq(3)
+      expect(bodies.size).to eq(1)
+      expect(st).to include('status' => 'enviado', 'attempts' => 3)
+    end
+
+    it 'resposta perdida depois de a requisição sair (ReadTimeout): não repete e pede conferência na Clint' do
+      stub_request(:post, HOOK).to_raise(Net::ReadTimeout)
+      handoff(t0).register!(lead_args.merge('email' => 'carla@exemplo.com'))
+      handoff(t0).deliver!('deliver')
+      deliver_attempts(t0)
+      expect(a_request(:post, HOOK)).to have_been_made.once
+      expect(st).to include('status' => 'erro', 'last_error' => 'read_timeout')
+      note = conversation.messages.where(private: true).last.content
+      expect(note).to include('pode ter chegado', 'Confira na Clint')
+      expect(note).not_to include('NÃO chegou')
+    end
+
+    it 'HTTP 500 do n8n (pode ter processado): não repete; 503/429 (recusado antes): repete' do
+      stub_request(:post, HOOK).to_return(status: 500, body: '{}')
+      handoff(t0).register!(lead_args.merge('email' => 'carla@exemplo.com'))
+      handoff(t0).deliver!('deliver')
+      expect(st).to include('status' => 'erro', 'last_error' => 'http_500')
+
+      expect(SocialSelling::LeadWebhook.retryable_status?(503)).to be true
+      expect(SocialSelling::LeadWebhook.retryable_status?(429)).to be true
+      expect(SocialSelling::LeadWebhook.retryable_status?(500)).to be false
+      expect(SocialSelling::LeadWebhook.retryable_status?(504)).to be false
+    end
+  end
+
+  describe SocialSelling::LeadWebhook do
+    it 'falha ao abrir a conexão ou no TLS: nada saiu, pode repetir' do
+      allow_any_instance_of(Net::HTTP).to receive(:start).and_raise(OpenSSL::SSL::SSLError, 'handshake') # rubocop:disable RSpec/AnyInstance
+      r = described_class.new.post(nome: 'x')
+      expect(r).to have_attributes(ok: false, retryable: true, uncertain: false, code: 'ssl_error')
+      expect(a_request(:post, HOOK)).not_to have_been_made
+    end
+
+    it 'conexão caiu depois de a requisição sair: incerto, não repete' do
+      stub_request(:post, HOOK).to_raise(Errno::ECONNRESET)
+      expect(described_class.new.post(nome: 'x')).to have_attributes(ok: false, retryable: false, uncertain: true)
+    end
   end
 
   it 'sem WhatsApp nem e-mail: não cadastra' do

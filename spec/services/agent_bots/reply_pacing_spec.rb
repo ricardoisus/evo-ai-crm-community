@@ -100,6 +100,48 @@ RSpec.describe AgentBots::ReplyPacing do
       expect(typing.with(body: hash_including('sender_action' => 'typing_on'))).to have_been_requested.at_least_times(2)
     end
 
+    # Etapa 11 (10/12/2026): no teste da etapa 10 uma parte saiu duas vezes no Direct. Duas execuções da mesma parte ao
+    # mesmo tempo: as duas viam "não enviada" durante o "digitando" e as duas criavam a mensagem.
+    it 'duas execuções simultâneas da mesma parte: sai uma vez só; a outra volta para a fila sem enviar' do
+      args = [conversation.id, bot.id, ['Parte 1.', 'Parte 2?'], 0, 'kc', Time.current.iso8601(3)]
+      inner = true
+      allow_any_instance_of(AgentBots::PacedReplyJob).to receive(:pause) do # rubocop:disable RSpec/AnyInstance
+        if inner
+          inner = false
+          AgentBots::PacedReplyJob.perform_now(*args) # a 2ª execução chega enquanto a 1ª "digita"
+        end
+      end
+      AgentBots::PacedReplyJob.perform_now(*args)
+      expect(bot_replies).to eq(['Parte 1.'])
+      parts0 = enqueued_jobs.select { |j| j['job_class'] == 'AgentBots::PacedReplyJob' && j['arguments'][3].zero? }
+      expect(parts0.size).to eq(1) # a execução que achou a parte ocupada volta mais tarde (e então só confere)
+      expect(parts0.first['scheduled_at']).to be_present
+
+      AgentBots::PacedReplyJob.perform_now(*ActiveJob::Arguments.deserialize(parts0.first['arguments']))
+      expect(bot_replies).to eq(['Parte 1.'])
+    end
+
+    it 'falha no meio da parte (antes de criar): a trava é solta e a nova tentativa envia uma vez' do
+      args = [conversation.id, bot.id, ['Parte única.'], 0, 'kf', Time.current.iso8601(3)]
+      calls = 0
+      allow_any_instance_of(AgentBots::PacedReplyJob).to receive(:pause) do # rubocop:disable RSpec/AnyInstance
+        calls += 1
+        raise IOError, 'queda' if calls == 1
+      end
+      expect { AgentBots::PacedReplyJob.new.perform(*args) }.to raise_error(IOError)
+      expect(bot_replies).to be_empty
+      AgentBots::PacedReplyJob.new.perform(*args)
+      AgentBots::PacedReplyJob.new.perform(*args)
+      expect(bot_replies).to eq(['Parte única.'])
+    end
+
+    it 'chave de uma parte não confunde com outra (k:1 x k:10)' do
+      conversation.messages.create!(inbox: box, message_type: :outgoing, content: 'antiga', sender: bot,
+                                    content_attributes: { 'paced_reply_key' => 'kx:10' })
+      AgentBots::PacedReplyJob.perform_now(conversation.id, bot.id, %w[a b], 1, 'kx', Time.current.iso8601(3))
+      expect(bot_replies).to eq(%w[antiga b])
+    end
+
     it 'alguém da equipe respondeu depois: o resto não sai' do
       user = User.create!(name: 'Ricardo', email: "r#{SecureRandom.hex(3)}@ex.com")
       t = 5.seconds.ago
