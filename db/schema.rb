@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_10_120000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_10_180000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1605,7 +1605,17 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_10_120000) do
     t.uuid "created_by_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "opening_channel"
+    t.boolean "opening_uncertain", default: false, null: false
+    t.datetime "opening_injected_at"
+    t.string "browser_thread_id"
+    t.boolean "is_private"
+    t.datetime "followed_at"
+    t.datetime "lost_at"
+    t.string "lost_reason"
     t.index ["conversation_id"], name: "index_social_selling_prospects_on_conversation_id"
+    t.index ["inbox_id", "lost_at"], name: "index_social_selling_prospects_on_inbox_id_and_lost_at"
+    t.index ["inbox_id", "origin"], name: "index_social_selling_prospects_on_inbox_id_and_origin"
     t.index ["inbox_id", "status"], name: "index_social_selling_prospects_on_inbox_id_and_status"
     t.index ["inbox_id", "username"], name: "index_social_selling_prospects_on_inbox_id_and_username", unique: true
   end

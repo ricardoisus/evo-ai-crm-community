@@ -6,12 +6,26 @@
 # (a API só envia a quem escreveu nas últimas 24 h: sem janela = abordagem manual pela tela), etiqueta ia-desativada
 # respeitada, pausa automática após 3 erros de envio seguidos. Tudo fica registrado nos events do prospect e no
 # last_run_result da configuração, visíveis na tela.
+#
+# Abertura (10/12/2026): 1) conversa com janela aberta -> API oficial; 2) senão, navegador do homelab
+# (instagram-gateway, POST /messages com a chave = id do prospect) se configurado, sem bloqueio e dentro de
+# browser_openings_per_day; 3) senão abordagem_manual (mensagem pronta para enviar à mão). Navegador pausado ou no
+# limite do dia: no ciclo automático a pessoa continua na fila (vai quando o navegador voltar/no dia seguinte), para não
+# despejar a fila em "enviar à mão" e arriscar mensagem dupla; pelo botão "Enviar agora" vira abordagem_manual.
+#
+# Revisão do PR #84 (10/12/2026): antes de qualquer envio (ciclo, OpenJob, "Enviar agora", follow-up) a conta não pode
+# estar em exclude_usernames, e antes de escolher o canal a conversa não pode ter a etiqueta ia-desativada (conferido
+# de novo quando o OpenJob executa e na conferência de um envio incerto). Pelo navegador, a reserva (approached_at) e o
+# estado recuperável verificando_envio são gravados JUNTOS, numa só atualização, antes do POST /messages: se o worker
+# cair durante o pedido, o próximo passo repete a mesma chave e o gateway devolve o resultado original.
 class SocialSelling::Cycle
   TRIAGES_PER_STEP = 3
   ERRORS_TO_PAUSE = 3
   OUTCOME_IDLE = 1.hour
+  BROWSER_LEASE = SocialSelling::Gateway::MESSAGE_TIMEOUT + 60
 
   attr_reader :setting
+  attr_accessor :lease_held # true quando quem chama segura o lease da caixa (passo do ciclo ou OpenJob)
 
   def initialize(setting)
     @setting = setting
@@ -22,7 +36,9 @@ class SocialSelling::Cycle
     return result('pausado', setting.paused_reason) if setting.paused_reason.present?
     return result('ocupado', 'outro passo em andamento') unless setting.acquire_lease!
 
+    self.lease_held = true
     begin
+      skip_excluded
       sync_all
       triaged = triage_pending
       outcome = send_next
@@ -43,38 +59,100 @@ class SocialSelling::Cycle
     prospect.status = ok ? 'triado' : 'nao_abordar'
     prospect.error_code = nil
     prospect.opening_message = SocialSelling::OpeningWriter.new(setting).call(prospect) if ok && prospect.opening_message.blank?
+    prospect.add_event('perfil_navegador', 'Perfil lido pelo navegador') if dossier['fonte'].to_s.start_with?('navegador')
     prospect.add_event('triagem', ok ? "Abordar: #{reason}" : "Não abordar: #{reason}")
+    if ok
+      prospect.clear_lost
+      SocialSelling::Pipeline.reopen(setting, prospect)
+    else
+      prospect.mark_lost("Fora do perfil: #{reason}")
+      SocialSelling::Pipeline.lose(setting, prospect, "fora do perfil: #{reason}")
+    end
     prospect.save!
     ok
+  rescue SocialSelling::Triage::Deferred => e
+    # sem vez no navegador agora: continua como está e tenta de novo (nunca vira "sem dados")
+    if prospect.dossier.blank? || prospect.dossier['pendente_navegador']
+      prospect.dossier = { 'pendente_navegador' => true, 'erro_graph' => e.graph_error, 'adiado_por' => e.message,
+                           'adiado_em' => Time.current.iso8601 }
+      prospect.save!
+    end
+    nil
   rescue SocialSelling::Llm::Error => e
     prospect.update!(status: 'erro', error_code: e.message.first(60))
     prospect.add_event!('erro', "Triagem falhou (#{e.message})")
     false
   end
 
-  # Abertura de um prospect (ciclo ou "Enviar agora"). Sem conversa/janela -> fila de envio manual.
-  def open!(prospect, manual: false)
+  # Abertura de um prospect (ciclo ou "Enviar agora"). API com janela -> navegador -> envio manual.
+  # browser_async: o botão da tela não espera os ~2 min do navegador (SocialSelling::OpenJob faz o envio).
+  def open!(prospect, manual: false, browser_async: false)
     return result('ja_abordado', prospect.username, prospect) if prospect.approached_at.present?
+    return exclude!(prospect) if excluded?(prospect)
 
-    prospect.opening_message = SocialSelling::OpeningWriter.new(setting).call(prospect) if prospect.opening_message.blank?
     sender = SocialSelling::Sender.new(setting)
     sender.link(prospect)
-    unless prospect.contact && prospect.window_open?
-      reason = prospect.contact ? 'janela de 24 h fechada' : 'a pessoa ainda não escreveu para a conta'
-      prospect.status = 'abordagem_manual'
-      prospect.add_event('manual', "Enviar à mão: #{reason} (a API da Meta só envia a quem escreveu nas últimas 24 h)")
-      prospect.save!
-      return result('abordagem_manual', reason, prospect)
+    return ai_disabled!(prospect) if sender.ai_disabled?(prospect)
+
+    prospect.opening_message = SocialSelling::OpeningWriter.new(setting).call(prospect) if prospect.opening_message.blank?
+    return open_by_api(prospect, sender, manual) if prospect.contact && prospect.window_open?
+
+    route, reason = browser_route
+    if route == :ok
+      return schedule_browser_open(prospect) if browser_async
+
+      return open_by_browser(prospect, manual)
+    end
+    if route == :wait && !manual
+      prospect.save! if prospect.changed?
+      return result('aguardando_navegador', reason, prospect)
     end
 
-    # reserva ANTES de enviar: se algo cair no meio, nunca haverá segunda abertura
-    reserved = SocialSellingProspect.where(id: prospect.id, approached_at: nil).update_all(approached_at: Time.current) == 1
-    return result('ja_abordado', prospect.username, prospect) unless reserved
+    if route == :none
+      reason = prospect.contact ? 'janela de 24 h fechada' : 'a pessoa ainda não escreveu para a conta'
+    end
+    prospect.status = 'abordagem_manual'
+    prospect.add_event('manual', "Enviar à mão: #{reason}#{' (a API da Meta só envia a quem escreveu nas últimas 24 h)' if route == :none}")
+    prospect.save!
+    result('abordagem_manual', reason, prospect)
+  end
 
-    prospect.reload
-    sender.link(prospect)
-    res = sender.deliver(prospect, prospect.opening_message)
-    register_send(prospect, 'openings', res, 'Abertura', manual: manual)
+  # Envio pelo navegador (ciclo, OpenJob ou nova tentativa de verificando_envio). A chave de idempotência é o id do
+  # prospect: o gateway nunca manda duas vezes, mesmo que a Evo repita o pedido depois de um timeout.
+  # repeat: conferência de um pedido anterior (verificando_envio); sem repeat, a reserva acabou de ser gravada.
+  def deliver_by_browser(prospect, manual: false, repeat: false)
+    setting.extend_lease!(BROWSER_LEASE) if lease_held
+    res = SocialSelling::Gateway.new(setting).send_message(username: prospect.username, text: prospect.opening_message,
+                                                           idempotency_key: prospect.id)
+    browser_sent(prospect, res, manual)
+  rescue SocialSelling::Gateway::Blocked => e
+    release_opening(prospect, 'navegador_bloqueado', "Navegador bloqueado (#{SocialSelling::Browser.motivo_text(e.motivo)}): nada saiu")
+    SocialSelling::Browser.block!(setting, e.motivo)
+    result('navegador_bloqueado', e.motivo, prospect)
+  rescue SocialSelling::Gateway::Busy, SocialSelling::Gateway::Unavailable => e
+    # em verificação, o envio original pode estar em curso ou já ter saído: continua verificando com a mesma chave
+    repeat ? prospect.touch : release_opening(prospect)
+    busy = e.is_a?(SocialSelling::Gateway::Busy)
+    result(busy ? 'navegador_ocupado' : 'navegador_indisponivel',
+           busy ? 'o navegador está fazendo outra ação; tenta no próximo passo' : e.code, prospect)
+  rescue SocialSelling::Gateway::Uncertain => e
+    # o pedido pode ter chegado: a mesma chave é repetida nos próximos passos até o gateway dizer o que houve
+    first = !repeat
+    prospect.status = 'verificando_envio'
+    prospect.opening_channel = 'navegador'
+    prospect.error_code = e.code.first(60)
+    prospect.add_event('verificando_envio', 'O navegador não respondeu a tempo; conferindo o envio com a mesma chave') if first
+    prospect.save!
+    prospect.touch
+    result('verificando_envio', e.code, prospect)
+  rescue SocialSelling::Gateway::KeyReused
+    # o gateway já tem um envio com esta chave (o texto mudou depois): conta como enviado e pede conferência,
+    # nunca desfaz a reserva (outro caminho, como a API, mandaria a abertura de novo)
+    browser_sent(prospect, { 'status' => 'incerto', 'motivo' => 'chave_ja_usada' }, manual)
+  rescue SocialSelling::Gateway::Error => e
+    release_opening(prospect, 'erro', "Abertura pelo navegador falhou (#{e.code}): nada saiu", error: "navegador_#{e.code}")
+    browser_error!(e.code)
+    result('abertura', "Abertura: navegador_#{e.code} para @#{prospect.username}", prospect)
   end
 
   def followup!(prospect, number)
@@ -157,14 +235,17 @@ class SocialSelling::Cycle
     prospect.status = out
     prospect.outcome = out
     prospect.add_event(out, out == 'ganho' ? 'Passou o contato / aceitou falar com o time' : 'Conversa encerrada sem interesse')
+    prospect.mark_lost('Conversa encerrada sem interesse') if out == 'perdido'
     SocialSelling::Pipeline.move(setting, prospect, out)
   end
 
+  # Até TRIAGES_PER_STEP triagens; quem espera a vez do navegador (1 leitura de perfil por minuto) não conta.
   def triage_pending
     n = 0
-    prospects.where(status: 'pendente_triagem').order(:created_at).limit(TRIAGES_PER_STEP).each do |p|
-      triage!(p)
-      n += 1
+    prospects.where(status: 'pendente_triagem').order(:created_at).limit(TRIAGES_PER_STEP * 4).each do |p|
+      break if n >= TRIAGES_PER_STEP
+
+      n += 1 unless triage!(p).nil?
     end
     n
   end
@@ -179,17 +260,39 @@ class SocialSelling::Cycle
                     "Próximo envio às #{setting.next_send_at.in_time_zone(setting.zone).strftime('%H:%M')}")
     end
 
-    followup_due || opening_due
+    verify_browser_send || followup_due || opening_due
+  end
+
+  # Abertura pelo navegador sem resposta (timeout): repete a mesma chave; o gateway devolve o resultado original.
+  # Navegador ocupado ou homelab fora: a conferência fica para o próximo passo e o passo segue (follow-ups e aberturas
+  # pela API não esperam o homelab).
+  def verify_browser_send
+    prospect = prospects.where(status: 'verificando_envio').order(:updated_at).first
+    return unless prospect && SocialSelling::Browser.usable?(setting)
+
+    sender = SocialSelling::Sender.new(setting)
+    sender.link(prospect)
+    stop = if excluded?(prospect) then 'excluido'
+           elsif sender.ai_disabled?(prospect) then 'ia_desativada'
+           end
+    return hold_verification(prospect, stop) if stop
+
+    res = deliver_by_browser(prospect, repeat: true)
+    res unless %w[navegador_ocupado navegador_indisponivel].include?(res['action'])
   end
 
   def followup_due
     return if setting.counters['followups'].to_i >= setting[:max_followups_per_day].to_i
 
+    excluded = setting.excluded_usernames.to_set
     prospects.where(status: 'abordado').where.not(conversation_id: nil).order(:last_outgoing_at).each do |p|
+      next if excluded.include?(p.username) # lista de exclusão vale para qualquer envio
+
       if p.followups_sent >= setting[:max_followups].to_i
         p.status = 'perdido'
         p.outcome = 'perdido'
         p.add_event('perdido', "Sem resposta depois de #{p.followups_sent} follow-up(s)")
+        p.mark_lost("Sem resposta depois de #{p.followups_sent} follow-up(s)")
         SocialSelling::Pipeline.move(setting, p, 'perdido')
         p.save!
         next
@@ -213,8 +316,145 @@ class SocialSelling::Cycle
     return result('limite_diario_aberturas', "Limite de #{setting[:max_openings_per_day]} aberturas por dia atingido") if
       setting.counters['openings'].to_i >= setting[:max_openings_per_day].to_i
 
-    prospect = prospects.where(status: 'triado', approached_at: nil).order(:updated_at).first
+    queue = prospects.where(status: 'triado', approached_at: nil).order(:updated_at)
+    route, reason = browser_route
+    if route == :wait
+      # navegador sem vez agora: só quem tem janela aberta sai (pela API); o resto espera na fila
+      prospect = queue.where('last_incoming_at > ?', SocialSellingProspect::WINDOW.ago + SocialSellingProspect::WINDOW_MARGIN).first
+      return result('aguardando_navegador', reason) if prospect.nil? && queue.exists?
+    else
+      prospect = queue.first
+    end
     open!(prospect) if prospect
+  end
+
+  # :ok = usar o navegador; :wait = configurado mas sem vez agora (fora do horário, pausado, limite do dia);
+  # :none = não configurado. O navegador nunca envia fora do horário comercial, nem pelo "Enviar agora" da tela.
+  def browser_route
+    return [:none, nil] unless SocialSelling::Gateway.configured?(setting)
+    unless setting.in_business_hours?
+      return [:wait, "o navegador só envia entre #{setting[:hours_start]}h e #{setting[:hours_end]}h (Brasília)"]
+    end
+    return [:wait, "navegador pausado: #{SocialSelling::Browser.motivo_text(setting.state_for('browser')['motivo'])}"] if setting.browser_paused?
+    return [:wait, "limite de #{setting[:browser_openings_per_day]} aberturas pelo navegador hoje"] if setting.browser_openings_left <= 0
+
+    [:ok, nil]
+  end
+
+  def open_by_api(prospect, sender, manual)
+    # reserva ANTES de enviar: se algo cair no meio, nunca haverá segunda abertura
+    return result('ja_abordado', prospect.username, prospect) unless reserve(prospect)
+
+    prospect.reload
+    sender.link(prospect)
+    res = sender.deliver(prospect, prospect.opening_message)
+    register_send(prospect, 'openings', res, 'Abertura', manual: manual)
+  end
+
+  def open_by_browser(prospect, manual)
+    prospect.save! if prospect.changed?
+    return result('ja_abordado', prospect.username, prospect) unless reserve_for_browser(prospect)
+
+    prospect.reload
+    deliver_by_browser(prospect, manual: manual)
+  end
+
+  # Reserva + estado recuperável numa só atualização, ANTES do POST /messages (ver o cabeçalho).
+  def reserve_for_browser(prospect)
+    now = Time.current
+    SocialSellingProspect.where(id: prospect.id, approached_at: nil)
+                         .update_all(approached_at: now, status: 'verificando_envio', opening_channel: 'navegador',
+                                     error_code: nil, updated_at: now) == 1
+  end
+
+  def excluded?(prospect)
+    setting.excluded_usernames.include?(SocialSellingProspect.normalize(prospect.username))
+  end
+
+  def exclude!(prospect)
+    prospect.status = 'pulado'
+    prospect.add_event('excluido', 'Conta na lista de exclusão: nunca abordar')
+    prospect.save!
+    result('excluido', prospect.username, prospect)
+  end
+
+  def ai_disabled!(prospect)
+    prospect.status = 'ia_desativada'
+    prospect.add_event('ia_desativada', 'Conversa com a etiqueta ia-desativada: nenhuma abertura automática')
+    prospect.save!
+    result('ia_desativada', prospect.username, prospect)
+  end
+
+  # Quem entrou na lista de exclusão ainda na fila sai dela (inclusive quem esperava o OpenJob).
+  def skip_excluded
+    names = setting.excluded_usernames
+    return if names.empty?
+
+    prospects.where(username: names, approached_at: nil, status: SocialSellingProspect::QUEUE + %w[abordagem_manual sem_janela erro])
+             .find_each { |p| exclude!(p) }
+  end
+
+  # Conferência de um envio pelo navegador interrompida por exclusão/etiqueta: o pedido NÃO é repetido (poderia ser o
+  # primeiro a chegar ao gateway); a reserva fica e o envio fica para conferir no Instagram.
+  def hold_verification(prospect, stop)
+    prospect.status = stop == 'excluido' ? 'pulado' : 'ia_desativada'
+    prospect.opening_uncertain = true
+    why = stop == 'excluido' ? 'a conta entrou na lista de exclusão' : 'a conversa ganhou a etiqueta ia-desativada'
+    prospect.add_event(stop, "Conferência do envio pelo navegador interrompida: #{why}. Conferir no Instagram se a abertura saiu")
+    prospect.save!
+    result(stop, prospect.username, prospect)
+  end
+
+  def schedule_browser_open(prospect)
+    prospect.add_event('agendado', 'Abertura pelo navegador pedida pela tela; envio em segundo plano')
+    prospect.save!
+    SocialSelling::OpenJob.perform_later(prospect.id)
+    result('abertura_agendada', "Abertura pelo navegador agendada para @#{prospect.username}", prospect)
+  end
+
+  def reserve(prospect)
+    SocialSellingProspect.where(id: prospect.id, approached_at: nil).update_all(approached_at: Time.current) == 1
+  end
+
+  # Nada saiu: desfaz a reserva para a abertura poder ser tentada de novo.
+  def release_opening(prospect, event = nil, text = nil, error: nil)
+    prospect.approached_at = nil
+    prospect.status = error ? 'erro' : 'triado'
+    prospect.error_code = error&.first(60)
+    prospect.opening_channel = nil
+    prospect.add_event(event, text) if event
+    prospect.save!
+  end
+
+  def browser_sent(prospect, res, manual)
+    case res['status']
+    when 'enviado', 'incerto'
+      uncertain = res['status'] == 'incerto'
+      setting.bump!('browser_openings', true)
+      setting.bump!('openings', true)
+      prospect.assign_attributes(status: 'abordado', opening_channel: 'navegador', opening_uncertain: uncertain, error_code: nil,
+                                 browser_thread_id: res['thread_id'].presence, last_outgoing_at: Time.current)
+      prospect.approached_at ||= Time.current
+      prospect.add_event('abertura_navegador', "Abertura enviada pelo navegador#{' (manual pela tela)' if manual}")
+      prospect.add_event('envio_incerto', "Envio incerto (#{res['motivo'] || 'não confirmado'}): conferir no Instagram") if uncertain
+      SocialSelling::Pipeline.move(setting, prospect, 'novo')
+      prospect.save!
+      setting.update_columns(next_send_at: Time.current + setting.random_interval('opening'))
+      result('abertura', "Abertura: #{uncertain ? 'envio incerto' : 'enviada pelo navegador'} para @#{prospect.username}", prospect)
+    else
+      motivo = res['motivo'].presence || 'nao_enviado'
+      release_opening(prospect, 'erro', "Abertura pelo navegador não enviada (#{motivo}): nada saiu", error: "navegador_#{motivo}")
+      browser_error!(motivo)
+      result('abertura', "Abertura: navegador_#{motivo} para @#{prospect.username}", prospect)
+    end
+  end
+
+  # Falhas seguidas no navegador pausam SÓ o navegador, e a volta é manual ("Já resolvi, retomar" na tela).
+  def browser_error!(code)
+    counters = setting.bump!('openings', false)
+    return if counters['consecutive_errors'] < ERRORS_TO_PAUSE
+
+    SocialSelling::Browser.block!(setting, 'falhas_seguidas', manual_resume: true, detail: code)
   end
 
   def register_send(prospect, kind, res, label, manual: false)
@@ -224,6 +464,7 @@ class SocialSelling::Cycle
       prospect.last_outgoing_at = res.message.created_at
       prospect.status = 'abordado'
       prospect.error_code = nil
+      prospect.opening_channel = 'api' if kind == 'openings'
       prospect.add_event(kind == 'openings' ? 'abertura' : 'followup', "#{label} enviada#{' (manual pela tela)' if manual}")
       SocialSelling::Pipeline.move(setting, prospect, 'novo') if kind == 'openings'
       setting.update_columns(next_send_at: Time.current + setting.random_interval(kind == 'openings' ? 'opening' : 'followup'))
