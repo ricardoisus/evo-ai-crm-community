@@ -93,6 +93,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
       p = prospect_scope.new(username: name, origin: origin, profile_notes: params[:profile_notes].presence,
                              created_by_id: Current.user&.id)
       p.add_event('criado', "Adicionado (#{origin}) por #{Current.user&.name || 'usuário'}")
+      SocialSelling::Sender.new(@setting).link(p) # já mostra contato, conversa e janela de 24 h, se a pessoa já escreveu
       if p.save
         created << p
       else

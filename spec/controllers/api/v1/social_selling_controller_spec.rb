@@ -92,6 +92,17 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
     expect(SocialSellingProspect.where(id: other.id)).to be_empty
   end
 
+  it 'ao adicionar, liga o perfil ao contato que já escreveu e mostra a janela de 24 h' do
+    contact = Contact.create!(name: 'Ricardo Henrique', additional_attributes: { 'social_instagram_user_name' => 'oricardohenrique_' })
+    ci = ContactInbox.create!(inbox: inbox, contact: contact, source_id: 'igsid1')
+    conv = Conversation.create!(inbox: inbox, contact: contact, contact_inbox: ci, status: :open)
+    allow(ActionCableListener.instance).to receive(:message_created)
+    conv.messages.create!(inbox: inbox, message_type: :incoming, content: 'Olá', sender: contact, created_at: 2.hours.ago)
+    post :create_prospects, params: { inbox_id: inbox.id, usernames: '@oricardohenrique_', origin: 'teste', profile_notes: 'Engenheiro' }, as: :json
+    created = response.parsed_body.dig('data', 'created', 0)
+    expect(created).to include('display_name' => 'Ricardo Henrique', 'window_open' => true, 'conversation_id' => conv.id, 'origin' => 'teste')
+  end
+
   it 'não aceita caixa que não é do Instagram' do
     api_box = Inbox.create!(name: 'api', channel: Channel::Api.create!, enable_auto_assignment: false)
     get :show, params: { inbox_id: api_box.id }, as: :json

@@ -51,10 +51,13 @@ class SocialSelling::Triage
   end
 
   # Retorna o dossiê (Hash). Não salva.
+  # Origem 'teste' (simulação de novo seguidor): usa SÓ a descrição; o perfil real não é lido.
   def call(prospect)
-    profile = @fetcher.fetch(prospect.username)
     notes = prospect.profile_notes.to_s.strip
-    fonte = if profile['erro'].nil? then notes.present? ? 'graph+descricao' : 'business_discovery'
+    simulation = prospect.origin == 'teste'
+    profile = simulation ? { 'erro' => 'simulacao' } : @fetcher.fetch(prospect.username)
+    fonte = if simulation then notes.present? ? 'simulacao' : 'sem_dados'
+            elsif profile['erro'].nil? then notes.present? ? 'graph+descricao' : 'business_discovery'
             elsif notes.present? then 'descricao_manual'
             else
               'sem_dados'
