@@ -92,6 +92,12 @@ class SocialSelling::CommentTrigger
     Instagram::AmhConnection.managed_account?(@instagram_id) || Instagram::AmhSafety.blocked_inbox?(inbox)
   end
 
+  # Com `comment_only_usernames` preenchida (fase de teste), só essas contas passam; vazia = todos.
+  def allowed_username?(username)
+    only = setting.comment_only_usernames
+    only.empty? || (username.present? && only.include?(username))
+  end
+
   def ingest_comment(value, webhook_time)
     return unless enabled?
 
@@ -100,6 +106,7 @@ class SocialSelling::CommentTrigger
     return if comment_id.blank? || from[:id].blank? || value[:is_spam] == true
     return if from[:id].to_s == @instagram_id # comentário/resposta da própria conta
     return unless self.class.match?(value[:text], setting[:comment_keywords])
+    return unless allowed_username?(SocialSellingProspect.normalize(from[:username]))
 
     event = SocialSellingCommentEvent.create_or_find_by!(inbox_id: inbox.id, comment_id: comment_id) do |e|
       e.igsid = from[:id].to_s
@@ -166,6 +173,7 @@ class SocialSelling::CommentTrigger
   def skip_reason(event)
     return 'desligado' unless enabled?
     return 'propria_conta' if event.igsid == @instagram_id
+    return 'fora_da_lista_de_teste' unless allowed_username?(event.username)
     return 'conta_excluida' if event.username.present? && setting.excluded_usernames.include?(event.username)
     return 'fora_do_prazo' if event.commented_at && event.commented_at < SocialSellingCommentEvent::PRIVATE_REPLY_WINDOW.ago
     return 'repetido' if SocialSellingCommentEvent.where(inbox_id: event.inbox_id, igsid: event.igsid,
