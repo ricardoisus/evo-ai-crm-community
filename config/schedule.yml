@@ -132,3 +132,9 @@ pipelines_follow_up_flag_job:
   class: 'Pipelines::FollowUpFlagJob'
   queue: scheduled_jobs
   description: 'Flag open pipeline items that need a follow-up (no interaction for N hours)'
+
+social_selling_cycle_job:
+  cron: '* * * * *'
+  class: 'SocialSelling::CycleJob'
+  queue: scheduled_jobs
+  description: 'Instagram Social Selling: sync replies, triage profiles, send one opening or follow-up per step'

@@ -1,0 +1,63 @@
+# Lê o perfil público de uma conta Business/Creator pela Graph API (business_discovery) a partir do
+# Instagram profissional da caixa (config ig_business_id) com o token SOCIAL_SELLING_GRAPH_TOKEN.
+# Perfil pessoal, fechado ou inexistente: a Graph API recusa -> { 'erro' => ... } (nunca inventa).
+# A descrição manual do perfil (profile_notes) é a alternativa visível na tela.
+class SocialSelling::ProfileFetcher
+  GRAPH = 'https://graph.facebook.com/v21.0'.freeze
+  MAX_GRID = 9
+
+  def self.token
+    ENV.fetch('SOCIAL_SELLING_GRAPH_TOKEN', '').presence
+  end
+
+  def self.available?(setting)
+    token.present? && setting[:ig_business_id].present?
+  end
+
+  def initialize(setting)
+    @setting = setting
+  end
+
+  def fetch(username)
+    return { 'erro' => 'sem_token_graph' } unless self.class.available?(@setting)
+
+    fields = "business_discovery.username(#{username}){username,name,biography,website,followers_count,profile_picture_url," \
+             'media_count,media.limit(12){caption,media_type,timestamp,media_url,thumbnail_url}}'
+    uri = URI("#{GRAPH}/#{@setting[:ig_business_id]}")
+    uri.query = URI.encode_www_form(fields: fields, access_token: self.class.token)
+    res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 10, read_timeout: 30) do |http|
+      http.request(Net::HTTP::Get.new(uri))
+    end
+    body = begin
+      JSON.parse(res.body)
+    rescue StandardError
+      {}
+    end
+    return body['business_discovery'] if res.is_a?(Net::HTTPSuccess) && body['business_discovery']
+
+    { 'erro' => "graph_#{res.code}", 'detalhe' => body.dig('error', 'message').to_s.first(160) }
+  rescue StandardError => e
+    { 'erro' => "graph_#{e.class.name.demodulize.underscore}" }
+  end
+
+  # Foto de perfil + até MAX_GRID imagens do grid, como data URL (a CDN do Instagram expira e bloqueia o provedor).
+  def images(profile)
+    urls = [profile['profile_picture_url']] +
+           Array(profile.dig('media', 'data')).first(MAX_GRID).map { |m| m['thumbnail_url'] || m['media_url'] }
+    urls.compact.filter_map { |url| data_url(url) }
+  end
+
+  private
+
+  def data_url(url)
+    uri = URI(url)
+    res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https', open_timeout: 5, read_timeout: 15) do |http|
+      http.request(Net::HTTP::Get.new(uri))
+    end
+    return unless res.is_a?(Net::HTTPSuccess) && res.body.bytesize < 1_500_000
+
+    "data:#{res['Content-Type'].presence || 'image/jpeg'};base64,#{Base64.strict_encode64(res.body)}"
+  rescue StandardError
+    nil
+  end
+end

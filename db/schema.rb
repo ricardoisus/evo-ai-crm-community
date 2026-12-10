@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_10_000000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_10_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1575,6 +1575,54 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_10_000000) do
     t.datetime "updated_at", null: false
     t.datetime "onboarding_pushed_at"
     t.index ["user_id"], name: "index_setup_survey_responses_on_user_id", unique: true
+  end
+
+  create_table "social_selling_prospects", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "inbox_id", null: false
+    t.string "username", null: false
+    t.string "display_name"
+    t.string "origin", default: "novo_seguidor", null: false
+    t.string "status", default: "pendente_triagem", null: false
+    t.string "decision"
+    t.string "decision_reason"
+    t.boolean "force_approach", default: false, null: false
+    t.jsonb "dossier"
+    t.text "profile_notes"
+    t.text "opening_message"
+    t.uuid "contact_id"
+    t.uuid "conversation_id"
+    t.uuid "last_message_id"
+    t.integer "followups_sent", default: 0, null: false
+    t.datetime "approached_at"
+    t.datetime "last_outgoing_at"
+    t.datetime "last_incoming_at"
+    t.datetime "outcome_checked_at"
+    t.string "outcome"
+    t.string "pipeline_stage"
+    t.uuid "pipeline_item_id"
+    t.string "error_code"
+    t.jsonb "events", default: [], null: false
+    t.uuid "created_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["conversation_id"], name: "index_social_selling_prospects_on_conversation_id"
+    t.index ["inbox_id", "status"], name: "index_social_selling_prospects_on_inbox_id_and_status"
+    t.index ["inbox_id", "username"], name: "index_social_selling_prospects_on_inbox_id_and_username", unique: true
+  end
+
+  create_table "social_selling_settings", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "inbox_id", null: false
+    t.boolean "enabled", default: false, null: false
+    t.string "paused_reason"
+    t.jsonb "config", default: {}, null: false
+    t.jsonb "state", default: {}, null: false
+    t.datetime "next_send_at"
+    t.datetime "last_run_at"
+    t.jsonb "last_run_result"
+    t.datetime "running_until"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["inbox_id"], name: "index_social_selling_settings_on_inbox_id", unique: true
   end
 
   create_table "stage_inactivity_executions", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
