@@ -195,5 +195,12 @@ RSpec.describe 'Social Selling: histórico do Direct antes do agente responder' 
       described_class.new(conversation).add_message_event(msg.reload)
       expect(a_request(:post, %r{/events}).with(body: hash_including('content' => '[áudio sem transcrição]'))).to have_been_made
     end
+
+    it 'sem EVO_AI_PROCESSOR_URL, usa o processor do próprio agente (origem do outgoing_url)' do
+      stub = stub_request(:post, %r{\Ahttp://evo_processor:8000/api/v1/sessions/.+/events}).to_return(json({ id: 'e' }, 201))
+      msg = incoming('Oi')
+      ClimateControl.modify(EVO_AI_PROCESSOR_URL: nil) { described_class.new(conversation).add_message_event(msg) }
+      expect(stub).to have_been_made
+    end
   end
 end
