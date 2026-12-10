@@ -7,7 +7,9 @@ module SocialSelling::Decision
     return [false, dossier['motivo_decisao'].presence || 'sem dados do perfil'] if dossier['fonte'] == 'sem_dados'
     return [false, "não vende: #{dossier['motivo_decisao']}"] if dossier['classe'] == 'nao_vende'
 
-    text = [dossier['motivo_decisao'], dossier['gancho'], dossier['bio'], *Array(dossier['sinais'])].join(' ')
+    # nome e categoria do perfil entram na checagem: perfil pessoal/privado lido pelo navegador pode ter bio vazia
+    text = [dossier['motivo_decisao'], dossier['gancho'], dossier['bio'], dossier['nome_perfil'], dossier['categoria'],
+            *Array(dossier['sinais'])].join(' ')
     return [false, 'marketing/agência/consultoria: par ou concorrente da Incon'] if text.match?(PEER) && dossier['classe'] != 'vende_com_revendedoras'
     return [false, dossier['motivo_decisao'].presence || 'fora do perfil'] unless dossier['decisao'] == 'abordar'
 

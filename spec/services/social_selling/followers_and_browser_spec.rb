@@ -486,4 +486,77 @@ RSpec.describe 'Social Selling: seguidores e navegador do homelab' do
       expect(PipelineItem.find(p.pipeline_item_id)).to have_attributes(conversation_id: conv.id, pipeline_stage_id: stages['qualificacao'].id)
     end
   end
+
+  describe 'revisão integrada (etapa 4)' do
+    it 'contrato: 422 de chave reutilizada vira KeyReused; 502 num POST é incerto e num GET é homelab fora' do
+      gateway = SocialSelling::Gateway.new(setting)
+      stub_request(:post, "#{GW}/messages").to_return(json({ erro: 'idempotency_key_reutilizada' }, 422))
+      expect { gateway.send_message(username: 'ana', text: 'Oi', idempotency_key: 'k') }.to raise_error(SocialSelling::Gateway::KeyReused)
+      stub_request(:post, "#{GW}/messages").to_return(status: 502, body: '<html>Bad gateway</html>')
+      expect { gateway.send_message(username: 'ana', text: 'Oi', idempotency_key: 'k') }.to raise_error(SocialSelling::Gateway::Uncertain)
+      stub_request(:get, "#{GW}/status").to_return(status: 502, body: '<html>Bad gateway</html>')
+      expect { gateway.status }.to raise_error(SocialSelling::Gateway::Unavailable)
+    end
+
+    it 'chave já usada com outro texto (mensagem editada durante a conferência) nunca desfaz a reserva' do
+      stub_request(:post, "#{GW}/messages").to_return(json({ erro: 'idempotency_key_reutilizada' }, 422))
+      p = queued(status: 'verificando_envio', approached_at: noon - 5.minutes, opening_channel: 'navegador')
+      res = SocialSelling::Cycle.new(setting.reload).step
+      expect(res['action']).to eq('abertura')
+      p.reload
+      expect(p).to have_attributes(status: 'abordado', opening_uncertain: true, opening_channel: 'navegador')
+      expect(p.approached_at).to be_present
+      expect(setting.reload.browser_paused?).to be(false)
+    end
+
+    it 'homelab fora durante a conferência de um envio não segura o follow-up pela API' do
+      stub_request(:post, "#{GW}/messages").to_raise(Errno::ECONNREFUSED)
+      checking = queued(username: 'conferindo', status: 'verificando_envio', approached_at: noon - 5.minutes, opening_channel: 'navegador')
+      contact, ci = ig_contact('ana.semijoias')
+      conv = Conversation.create!(inbox: box, contact: contact, contact_inbox: ci, status: :open)
+      conv.messages.create!(inbox: box, message_type: :incoming, content: 'Oi', sender: contact, created_at: noon - 20.hours)
+      waiting = queued(status: 'abordado', approached_at: noon - 19.hours, last_outgoing_at: noon - 19.hours,
+                       last_incoming_at: noon - 20.hours, conversation: conv, contact: contact, opening_channel: 'api')
+
+      res = SocialSelling::Cycle.new(setting.reload).step
+      expect(res['action']).to eq('followup')
+      expect(waiting.reload.followups_sent).to eq(1)
+      expect(checking.reload).to have_attributes(status: 'verificando_envio')
+      expect(checking.approached_at).to be_present
+    end
+
+    it 'o navegador nunca envia fora do horário, nem pelo "Enviar agora" da tela' do
+      stub_send
+      travel_to Time.zone.parse('2026-12-11 01:30:00 UTC') # 22:30 em Brasília
+      p = queued
+      res = SocialSelling::Cycle.new(setting.reload).open!(p, manual: true)
+      expect(res['action']).to eq('abordagem_manual')
+      expect(p.reload).to have_attributes(status: 'abordagem_manual', approached_at: nil)
+      expect(a_request(:post, "#{GW}/messages")).not_to have_been_made
+
+      other = queued(username: 'outra.pessoa')
+      SocialSelling::OpenJob.perform_now(other.id)
+      expect(other.reload.status).to eq('abordagem_manual')
+      expect(a_request(:post, "#{GW}/messages")).not_to have_been_made
+    end
+
+    it 'OpenJob não envia a quem foi pulado ou ficou fora do perfil enquanto esperava a vez' do
+      setting
+      stub_send
+      skipped = queued(status: 'pulado')
+      lost = queued(username: 'agencia.x', status: 'nao_abordar')
+      SocialSelling::OpenJob.perform_now(skipped.id)
+      SocialSelling::OpenJob.perform_now(lost.id)
+      expect(a_request(:post, "#{GW}/messages")).not_to have_been_made
+      expect(skipped.reload.approached_at).to be_nil
+    end
+
+    it 'perfil de agência lido pelo navegador (categoria/nome) nunca é abordado, mesmo com bio vazia' do
+      base = { 'fonte' => 'navegador', 'classe' => 'inconclusivo', 'decisao' => 'abordar', 'motivo_decisao' => 'perfil cuidado',
+               'bio' => '' }
+      expect(SocialSelling::Decision.call(base.merge('categoria' => 'Agência de marketing')).first).to be(false)
+      expect(SocialSelling::Decision.call(base.merge('nome_perfil' => 'Tráfego Pago com a Bia')).first).to be(false)
+      expect(SocialSelling::Decision.call(base.merge('nome_perfil' => 'Ana Souza')).first).to be(true)
+    end
+  end
 end

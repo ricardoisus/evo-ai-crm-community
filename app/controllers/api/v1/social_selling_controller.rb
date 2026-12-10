@@ -42,7 +42,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
     attrs = params.require(:settings).permit(:enabled, :auto_approach, :hours_start, :hours_end, :max_openings_per_day,
                                              :max_followups_per_day, :followup_after_hours, :max_followups, :ig_business_id,
                                              :model, :pipeline_id, :gateway_url, :follower_sync_enabled, :follower_sync_minutes,
-                                             :follower_full_read_hours, :browser_openings_per_day, :exclude_usernames,
+                                             :follower_full_read_hours, :browser_openings_per_day, :exclude_usernames, :remote_login_url,
                                              opening_interval_min: [], followup_interval_min: [],
                                              followup_messages: %w[1 2 3], stage_ids: SocialSelling::Pipeline::STAGES,
                                              notify_user_ids: [], exclude_usernames: []).to_h
@@ -120,6 +120,10 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
 
   def update_prospect
     attrs = params.permit(:opening_message, :profile_notes, :display_name).to_h
+    if attrs.key?('opening_message') && @prospect.approached_at.present? && attrs['opening_message'] != @prospect.opening_message
+      # já enviada ou em envio (verificando_envio repete o mesmo texto com a mesma chave): o texto não muda mais
+      return conflict('A abertura já foi enviada ou está sendo enviada: a mensagem não pode mais ser editada')
+    end
     if attrs.key?('opening_message')
       reason = SocialSelling::OpeningWriter.invalid_reason(attrs['opening_message'])
       return error_response(ApiErrorCodes::VALIDATION_ERROR, "Mensagem fora das regras (#{reason})", status: :unprocessable_entity) if
@@ -273,6 +277,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
                elsif k.end_with?('_interval_min') then Array(v).map(&:to_f).first(2)
                elsif %w[auto_approach follower_sync_enabled].include?(k) then ActiveModel::Type::Boolean.new.cast(v)
                elsif k == 'gateway_url' then v.to_s.strip.chomp('/').presence
+               elsif k == 'remote_login_url' then v.to_s.strip.presence
                elsif k == 'exclude_usernames'
                  (v.is_a?(Array) ? v : v.to_s.split(/[\s,;]+/)).map { |u| SocialSellingProspect.normalize(u) }.compact_blank.uniq
                elsif k == 'followup_messages' then v.to_h.transform_values { |t| t.to_s.strip }
@@ -332,7 +337,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
     sync = setting.state_for('follower_sync')
     {
       gateway: { configured: SocialSelling::Gateway.configured?(setting), url: cfg['gateway_url'],
-                 token_set: SocialSelling::Gateway.token.present? },
+                 token_set: SocialSelling::Gateway.token.present?, remote_login_url: cfg['remote_login_url'] },
       browser: browser.slice('session', 'account', 'reachable', 'busy', 'checked_at', 'gateway_checked_at', 'last_error',
                              'last_error_at', 'paused_at', 'resumed_at', 'detail')
                       .merge('paused' => browser['paused'] == true, 'motivo' => browser['motivo'],

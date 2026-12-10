@@ -8,8 +8,10 @@
 #   Busy (409 ocupado) -> tentar no próximo ciclo;
 #   NotFound (404 perfil_nao_encontrado);
 #   Unavailable (conexão recusada, timeout de conexão, 5xx/530: homelab suspenso 01-05 h ou fora) -> estado normal;
-#   Uncertain (timeout de LEITURA ou 5xx num POST: o pedido pode ter chegado; repetir a mesma chave é seguro);
-#   Error (401, 422 e o resto: configuração ou bug).
+#   Uncertain (timeout de LEITURA ou 5xx num POST, inclusive 502 do Cloudflare: o pedido pode ter chegado; repetir a
+#     mesma chave é seguro);
+#   KeyReused (422 idempotency_key_reutilizada: a chave já foi usada com outro texto, ou seja, já houve envio com ela);
+#   Error (401, outros 422 e o resto: configuração ou bug).
 class SocialSelling::Gateway
   class Error < StandardError
     attr_reader :code, :http_status
@@ -34,6 +36,7 @@ class SocialSelling::Gateway
   class NotFound < Error; end
   class Unavailable < Error; end
   class Uncertain < Error; end
+  class KeyReused < Error; end
 
   OPEN_TIMEOUT = 10
   READ_TIMEOUT = 60
@@ -115,9 +118,17 @@ class SocialSelling::Gateway
     when 423 then raise Blocked, body['motivo']
     when 409 then raise Busy.new(code, http_status: status)
     when 404 then raise NotFound.new(code, http_status: status)
+    when 422
+      raise KeyReused.new(code, http_status: status) if code == 'idempotency_key_reutilizada'
+
+      raise Error.new(code, http_status: status)
     when 500..599
-      # 5xx do próprio gateway num POST pode ter acontecido depois do envio; 502/530 do Cloudflare = homelab fora.
-      raise Unavailable.new("homelab_#{status}", http_status: status) if [502, 521, 522, 523, 530].include?(status) && body['erro'].blank?
+      # 5xx do próprio gateway num POST pode ter acontecido depois do envio; 521-523/530 do Cloudflare = o pedido não
+      # chegou ao homelab. 502 do cloudflared também sai quando a conexão com o gateway cai no meio do pedido: num POST
+      # é incerto (a mesma chave é repetida), num GET é homelab fora.
+      unreachable = [521, 522, 523, 530]
+      unreachable << 502 unless verb == :post
+      raise Unavailable.new("homelab_#{status}", http_status: status) if unreachable.include?(status) && body['erro'].blank?
 
       raise(verb == :post ? Uncertain.new(code, http_status: status) : Unavailable.new(code, http_status: status))
     else raise Error.new(code, http_status: status)

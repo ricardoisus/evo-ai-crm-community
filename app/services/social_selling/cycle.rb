@@ -134,6 +134,10 @@ class SocialSelling::Cycle
     prospect.save!
     prospect.touch
     result('verificando_envio', e.code, prospect)
+  rescue SocialSelling::Gateway::KeyReused
+    # o gateway já tem um envio com esta chave (o texto mudou depois): conta como enviado e pede conferência,
+    # nunca desfaz a reserva (outro caminho, como a API, mandaria a abertura de novo)
+    browser_sent(prospect, { 'status' => 'incerto', 'motivo' => 'chave_ja_usada' }, manual)
   rescue SocialSelling::Gateway::Error => e
     release_opening(prospect, 'erro', "Abertura pelo navegador falhou (#{e.code}): nada saiu", error: "navegador_#{e.code}")
     browser_error!(e.code)
@@ -249,11 +253,14 @@ class SocialSelling::Cycle
   end
 
   # Abertura pelo navegador sem resposta (timeout): repete a mesma chave; o gateway devolve o resultado original.
+  # Navegador ocupado ou homelab fora: a conferência fica para o próximo passo e o passo segue (follow-ups e aberturas
+  # pela API não esperam o homelab).
   def verify_browser_send
     prospect = prospects.where(status: 'verificando_envio').order(:updated_at).first
     return unless prospect && SocialSelling::Browser.usable?(setting)
 
-    deliver_by_browser(prospect)
+    res = deliver_by_browser(prospect)
+    res unless %w[navegador_ocupado navegador_indisponivel].include?(res['action'])
   end
 
   def followup_due
@@ -300,9 +307,13 @@ class SocialSelling::Cycle
     open!(prospect) if prospect
   end
 
-  # :ok = usar o navegador; :wait = configurado mas sem vez agora (pausado, limite do dia); :none = não configurado.
+  # :ok = usar o navegador; :wait = configurado mas sem vez agora (fora do horário, pausado, limite do dia);
+  # :none = não configurado. O navegador nunca envia fora do horário comercial, nem pelo "Enviar agora" da tela.
   def browser_route
     return [:none, nil] unless SocialSelling::Gateway.configured?(setting)
+    unless setting.in_business_hours?
+      return [:wait, "o navegador só envia entre #{setting[:hours_start]}h e #{setting[:hours_end]}h (Brasília)"]
+    end
     return [:wait, "navegador pausado: #{SocialSelling::Browser.motivo_text(setting.state_for('browser')['motivo'])}"] if setting.browser_paused?
     return [:wait, "limite de #{setting[:browser_openings_per_day]} aberturas pelo navegador hoje"] if setting.browser_openings_left <= 0
 

@@ -124,7 +124,7 @@ class SocialSelling::Triage
   def base_dossier(profile, fonte)
     {
       'fonte' => fonte, 'erro_graph' => profile['erro'], 'bio' => profile['biography'].to_s.first(300),
-      'privado' => profile['is_private'],
+      'privado' => profile['is_private'], 'categoria' => profile['category'],
       'nome_perfil' => profile['name'], 'seguidores' => profile['followers_count'],
       'site' => profile['website'], 'profile_picture_url' => profile['profile_picture_url'],
       'triado_em' => Time.current.iso8601
@@ -137,6 +137,7 @@ class SocialSelling::Triage
       captions = Array(profile.dig('media', 'data')).map { |m| m['caption'].to_s.tr("\n", ' ').first(400) }.compact_blank
       lines += ["nome: #{profile['name']}", "bio: #{profile['biography']}", "site: #{profile['website']}",
                 "seguidores: #{profile['followers_count']}"]
+      lines << "categoria do perfil: #{profile['category']}" if profile['category'].present?
       lines << 'perfil fechado (privado): o grid não está visível; decida pelo nome, bio e foto' if profile['is_private']
       lines += ['legendas recentes:'] + captions.map { |c| "- #{c}" }
     end

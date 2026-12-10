@@ -134,7 +134,7 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
                                'exclude_usernames' => %w[incon.assessoria incon.oficial], 'max_openings_per_day' => 30)
       data = response.parsed_body['data']
       expect(data['settings']).to include('gateway_url' => gw, 'browser_openings_per_day' => 25)
-      expect(data['connection']['gateway']).to eq('configured' => true, 'url' => gw, 'token_set' => true)
+      expect(data['connection']['gateway']).to eq('configured' => true, 'url' => gw, 'token_set' => true, 'remote_login_url' => nil)
       expect(response.body).not_to include('segredo')
 
       patch :update, params: { inbox_id: inbox.id, settings: { browser_openings_per_day: 500 } }, as: :json
@@ -205,6 +205,33 @@ RSpec.describe Api::V1::SocialSellingController, type: :controller do
       expect(p.reload).to have_attributes(status: 'abordagem_manual', approached_at: nil, opening_uncertain: false)
       post :check_opening, params: { inbox_id: inbox.id, id: p.id, sent: true }, as: :json
       expect(response).to have_http_status(:conflict)
+    end
+
+    it 'guarda o endereço da tela remota (só https) e mostra na conexão' do
+      patch :update, params: { inbox_id: inbox.id, settings: { remote_login_url: ' https://ig-login.exemplo.com/vnc.html ' } }, as: :json
+      expect(response).to have_http_status(:ok)
+      data = response.parsed_body['data']
+      expect(data['settings']['remote_login_url']).to eq('https://ig-login.exemplo.com/vnc.html')
+      expect(data.dig('connection', 'gateway', 'remote_login_url')).to eq('https://ig-login.exemplo.com/vnc.html')
+
+      %w[http://ig-login.exemplo.com javascript:alert(1) ig-login.exemplo.com].each do |bad|
+        patch :update, params: { inbox_id: inbox.id, settings: { remote_login_url: bad } }, as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+      end
+      patch :update, params: { inbox_id: inbox.id, settings: { remote_login_url: '' } }, as: :json
+      expect(response.parsed_body.dig('data', 'settings', 'remote_login_url')).to be_nil
+    end
+
+    it 'não deixa editar a abertura depois de enviada ou durante a conferência do envio' do
+      SocialSellingSetting.create!(inbox: inbox, config: { 'gateway_url' => gw })
+      text = "Oi!\n\nHoje você trabalha com revendedoras?"
+      p = SocialSellingProspect.create!(inbox_id: inbox.id, username: 'ana', status: 'verificando_envio', approached_at: Time.current,
+                                        opening_channel: 'navegador', opening_message: text)
+      patch :update_prospect, params: { inbox_id: inbox.id, id: p.id, opening_message: "Olá!\n\nHoje você trabalha com revendedoras?" }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(p.reload.opening_message).to eq(text)
+      patch :update_prospect, params: { inbox_id: inbox.id, id: p.id, profile_notes: 'marca de semijoias' }, as: :json
+      expect(response).to have_http_status(:ok)
     end
   end
 end
