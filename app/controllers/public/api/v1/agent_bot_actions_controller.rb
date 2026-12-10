@@ -6,6 +6,9 @@
 #
 # POST /public/api/v1/agent_bots/disable_ai  { "conversation_id": "<uuid>", "motivo": "texto curto" }
 #   -> etiqueta ia-desativada (o canal passa a ignorá-la), nota privada, aviso no Evo, card no pipeline.
+# POST /public/api/v1/agent_bots/social_lead { conversation_id, nome, instagram, segmento, whatsapp, email, nota }
+#   -> cadastro do lead do Social Selling (SocialSelling::LeadHandoff): espera o e-mail até 5 min, envia ao n8n/Clint,
+#      card em Ganho e IA desligada. A resposta diz ao agente o que falar em seguida.
 class Public::Api::V1::AgentBotActionsController < PublicController
   before_action :load_conversation_and_bot
 
@@ -13,6 +16,11 @@ class Public::Api::V1::AgentBotActionsController < PublicController
     result = AgentBots::FailureWatchService.new(conversation: @conversation, agent_bot: @agent_bot)
                                            .disable_by_agent!(params[:motivo].presence || params[:reason])
     render json: { success: true, result: result }
+  end
+
+  def social_lead
+    render json: SocialSelling::LeadHandoff.new(@conversation, @agent_bot)
+                                           .register!(params.permit(*SocialSelling::LeadHandoff::FIELDS).to_h)
   end
 
   private

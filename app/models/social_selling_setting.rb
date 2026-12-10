@@ -33,6 +33,9 @@ class SocialSellingSetting < ApplicationRecord
     'direct_sync_hours' => 6,
     # Histórico do Direct antes do agente responder à primeira mensagem (SocialSelling::HistoryImport).
     'history_import_enabled' => true,
+    # Cadastro do lead pelo agente (SocialSelling::LeadHandoff): contas de teste cujo lead vai ao n8n com teste: true
+    # (o n8n devolve o que faria e não envia nada à Clint/SDR).
+    'lead_test_usernames' => [],
     'followup_messages' => {
       '1' => "Retomando por aqui{nome}.\n\nEu pergunto porque a Incon ajuda marcas a atrair e ativar revendedoras em consignação.\n\n" \
              'Hoje você trabalha com revendedoras?',
@@ -46,7 +49,7 @@ class SocialSellingSetting < ApplicationRecord
                 max_followups opening_interval_min followup_interval_min followup_messages ig_business_id model
                 pipeline_id stage_ids notify_user_ids follower_sync_enabled follower_sync_minutes
                 follower_full_read_hours exclude_usernames browser_openings_per_day remote_login_url
-                direct_sync_enabled direct_sync_hours history_import_enabled].freeze
+                direct_sync_enabled direct_sync_hours history_import_enabled lead_test_usernames].freeze
   COUNTER_KEYS = %w[day openings followups browser_openings consecutive_errors].freeze
 
   belongs_to :inbox
@@ -199,6 +202,7 @@ class SocialSellingSetting < ApplicationRecord
     errors.add(:config, 'intervalo da leitura completa inválido') unless c['follower_full_read_hours'].to_f.between?(1, 168)
     errors.add(:config, 'endereço da tela remota inválido (use https://)') if c['remote_login_url'].present? &&
                                                                            !c['remote_login_url'].to_s.match?(%r{\Ahttps://[^\s/?#]+[^\s]*\z}i)
+    errors.add(:config, 'contas de teste do lead inválidas') unless c['lead_test_usernames'].is_a?(Array) && c['lead_test_usernames'].size <= 20
     errors.add(:config, 'contas excluídas inválidas') unless c['exclude_usernames'].is_a?(Array) && c['exclude_usernames'].size <= 100
     errors.add(:config, 'espera do follow-up inválida') unless c['followup_after_hours'].to_f.between?(1, 23)
     %w[opening_interval_min followup_interval_min].each do |k|

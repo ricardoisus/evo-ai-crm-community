@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_10_200000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_10_220000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -94,6 +94,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_10_200000) do
     t.boolean "auto_reject_offensive_sentiment", default: false, null: false
     t.boolean "audio_transcription_enabled", default: false, null: false
     t.jsonb "failure_watch", default: {}, null: false
+    t.jsonb "reply_pacing", default: {}, null: false
     t.index ["allowed_conversation_statuses"], name: "index_agent_bot_inboxes_on_allowed_conversation_statuses", using: :gin
     t.index ["allowed_label_ids"], name: "index_agent_bot_inboxes_on_allowed_label_ids", using: :gin
     t.index ["auto_reject_explicit_words"], name: "index_agent_bot_inboxes_on_auto_reject_explicit_words"

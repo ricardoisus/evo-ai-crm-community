@@ -46,7 +46,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
                                              :follower_full_read_hours, :browser_openings_per_day, :exclude_usernames, :remote_login_url,
                                              opening_interval_min: [], followup_interval_min: [],
                                              followup_messages: %w[1 2 3], stage_ids: SocialSelling::Pipeline::STAGES,
-                                             notify_user_ids: [], exclude_usernames: []).to_h
+                                             notify_user_ids: [], exclude_usernames: [], lead_test_usernames: []).to_h
     enabled = attrs.delete('enabled')
     config = (@setting.config || {}).merge(cast_config(attrs))
     config['sender_user_id'] ||= Current.user&.id
@@ -288,7 +288,7 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
                elsif k.end_with?('_interval_min') then Array(v).map(&:to_f).first(2)
                elsif %w[auto_approach follower_sync_enabled].include?(k) then ActiveModel::Type::Boolean.new.cast(v)
                elsif k == 'remote_login_url' then v.to_s.strip.presence
-               elsif k == 'exclude_usernames'
+               elsif %w[exclude_usernames lead_test_usernames].include?(k)
                  (v.is_a?(Array) ? v : v.to_s.split(/[\s,;]+/)).map { |u| SocialSellingProspect.normalize(u) }.compact_blank.uniq
                elsif k == 'followup_messages' then v.to_h.transform_values { |t| t.to_s.strip }
                else

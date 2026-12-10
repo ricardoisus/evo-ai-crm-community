@@ -38,6 +38,12 @@ class Webhooks::BotRuntimeController < ActionController::API
       content_attributes = { items: items }
     end
 
+    # Ritmo humano (AgentBots::ReplyPacing, por canal): texto puro sai em partes, com "digitando" antes de cada uma.
+    if content_type == 'text' && media.blank? && paced_reply(conversation, agent_bot, content)
+      render json: { status: 'sent' }, status: :ok
+      return
+    end
+
     message = AgentBots::MessageCreator.new(agent_bot).create_bot_reply(
       content, conversation,
       content_type: content_type,
@@ -57,6 +63,19 @@ class Webhooks::BotRuntimeController < ActionController::API
   private
 
   VALID_MEDIA_FILE_TYPES = %w[image audio video file].freeze
+
+  def paced_reply(conversation, agent_bot, content)
+    pacing = AgentBots::ReplyPacing.for(conversation)
+    return false unless pacing.enabled?
+
+    parts = pacing.split(content)
+    return false if parts.empty?
+
+    AgentBots::PacedReplyJob.perform_later(conversation.id, agent_bot.id, parts, 0, SecureRandom.hex(8),
+                                           Time.current.iso8601(3))
+    Rails.logger.info "[BotRuntime::Postback] Paced reply queued: #{parts.size} part(s) conversation=#{conversation.display_id}"
+    true
+  end
 
   # Returns [{ url:, file_type: }] from the structured payload (bot_runtime) or,
   # as a fallback, extracted from the text content (MediaUrlExtractor).

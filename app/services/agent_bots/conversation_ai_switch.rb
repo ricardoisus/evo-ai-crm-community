@@ -36,12 +36,14 @@ class AgentBots::ConversationAiSwitch
       mode: agent_bot_inbox&.active? ? 'all' : 'off', health: 'healthy', revision: nil, label: label_title }
   end
 
-  def pause!(actor)
+  # note_text: nota própria de quem desliga (ex.: lead enviado ao time pelo Social Selling); padrão = nota do interruptor.
+  def pause!(actor, note_text: nil)
     return data if paused?
 
     ensure_label!
     conversation.add_labels([label_title])
-    note(actor, "[IA] Atendimento por IA DESLIGADO nesta conversa por #{actor&.name.presence || 'alguém da equipe'} " \
+    note(actor, note_text.presence ||
+                "[IA] Atendimento por IA DESLIGADO nesta conversa por #{actor&.name.presence || 'alguém da equipe'} " \
                 "(etiqueta #{label_title}). O agente não responde até a IA ser religada.")
     data
   end

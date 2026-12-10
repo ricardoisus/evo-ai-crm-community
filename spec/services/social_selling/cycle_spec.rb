@@ -1,4 +1,5 @@
 require 'rails_helper'
+require 'webmock/rspec'
 
 RSpec.describe SocialSelling::Cycle do
   include ActiveJob::TestHelper
@@ -39,6 +40,9 @@ RSpec.describe SocialSelling::Cycle do
     SocialSellingProspect.create!({ inbox: box, username: 'oricardohenrique_', origin: 'novo_seguidor',
                                     display_name: 'Ricardo Henrique' }.merge(attrs))
   end
+
+  # memória do agente (SessionSyncService): sem isso a suíte falha quando roda junto de outro spec com WebMock
+  before { stub_request(:post, %r{http://evo_processor:8000/api/v1/sessions/}).to_return(status: 201, body: '{}') }
 
   before do
     ActiveJob::Base.queue_adapter = :test
