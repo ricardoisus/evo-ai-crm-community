@@ -9,7 +9,7 @@ O motor de comentários da AMH continua intocado. Daqui só vieram as peças: ca
 | Peça | Arquivo |
 |---|---|
 | Entrada do webhook (`entry.changes`, field `comments`) | `Webhooks::InstagramEventsJob` → `SocialSelling::CommentTrigger.ingest` |
-| Registro e idempotência por comentário | `SocialSellingCommentEvent`, índice único `inbox_id + comment_id` (migração `20261210230000`) |
+| Registro e idempotência por comentário | `SocialSellingCommentEvent`, índice único `inbox_id + comment_id` (migração `20261210233000`) |
 | Resposta privada com botão postback + resposta pública sorteada | `SocialSelling::CommentReplyJob` → `CommentTrigger#reply!` |
 | Toque no botão (`ssdiag:<evento>`) → convite (saída) + toque (entrada) na conversa, modo diagnóstico | `CommentTrigger.postback` / `#start!`, `SocialSelling::Diagnostic.start!` |
 | Marcação do agente `[opções: a \| b]` → `quick_replies`; `[imagem: chave]` → anexo local (`public/social_selling/diagnostico/`) | `SocialSelling::Diagnostic.parse`, `AgentBots::MessageCreator`, `Instagram::BaseSendService#message_params` |

@@ -3,18 +3,18 @@
 require 'rails_helper'
 
 RSpec.describe Webhooks::InstagramEventsJob, 'automations' do
+  before do
+    allow_any_instance_of(Channel::Instagram).to receive(:subscribe)
+    WebMock::API.stub_request(:post, %r{graph\.instagram\.com/.*/subscribed_apps}).to_return(status: 200, body: '{}')
+    allow(Automations::Gatekeeper).to receive(:observe)
+  end
+
   let(:channel) { Channel::Instagram.new(instagram_id: '1784', access_token: 'tok', expires_at: 1.day.from_now) }
   let(:inbox) { Inbox.new(name: 'Synthetic IG', channel: channel, enable_auto_assignment: false).tap { _1.save!(validate: false) } }
   let(:contact) { Contact.create!(name: 'Synthetic contact') }
   let(:contact_inbox) { ContactInbox.create!(inbox: inbox, contact: contact, source_id: 'ig-user-1') }
   let!(:conversation) { Conversation.create!(inbox: inbox, contact: contact, contact_inbox: contact_inbox) }
   let(:payload) { "aut-#{'a' * 24}-0" }
-
-  before do
-    allow_any_instance_of(Channel::Instagram).to receive(:subscribe)
-    WebMock::API.stub_request(:post, %r{graph\.instagram\.com/.*/subscribed_apps}).to_return(status: 200, body: '{}')
-    allow(Automations::Gatekeeper).to receive(:observe)
-  end
 
   def entry(messaging) = [{ id: '1784', time: 1, messaging: [messaging] }]
 
