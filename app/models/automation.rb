@@ -5,7 +5,7 @@ class Automation < ApplicationRecord
   TRIGGER_KINDS = %w[ad first_message keyword].freeze
   ACTION_TYPES = %w[move_to_stage add_labels cra_qualified handoff_human handoff_ai webhook].freeze
   SETTING_KEYS = %w[reminders invalid_reply_text invalid_max human_keywords human_reply_text new_click_restarts
-                    idle_expiry].freeze
+                    idle_expiry abandon_webhook].freeze
   REMINDERS_MAX = 5
   TEXT_MAX = 1024
   DESCRIPTION_MAX = 72
@@ -47,6 +47,16 @@ class Automation < ApplicationRecord
 
   def new_click_restarts?
     setting('new_click_restarts') == true
+  end
+
+  # Notice for leads that stop answering or show confusion: { url, token, after_seconds, signals_limit } or nil.
+  def abandon_webhook
+    cfg = setting('abandon_webhook')
+    return unless cfg.is_a?(Hash) && cfg['url'].to_s.start_with?('https://')
+
+    { 'url' => cfg['url'], 'token' => cfg['token'].to_s,
+      'after_seconds' => cfg['after_seconds'].present? ? cfg['after_seconds'].to_i : 12.hours.to_i,
+      'signals_limit' => cfg['signals_limit'].present? ? cfg['signals_limit'].to_i : 3 }
   end
 
   def idle_expiry?
@@ -149,7 +159,20 @@ class Automation < ApplicationRecord
       errors.add(:settings, "#{key}: max #{TEXT_MAX}") if settings[key].to_s.length > TEXT_MAX
     end
     errors.add(:settings, 'invalid_max: 1 to 10') if settings['invalid_max'].present? && !settings['invalid_max'].to_i.between?(1, 10)
+    validate_abandon_webhook
     errors.add(:settings, 'human_keywords must be a list') if settings.key?('human_keywords') && !settings['human_keywords'].is_a?(Array)
+  end
+
+  def validate_abandon_webhook
+    cfg = settings['abandon_webhook']
+    return if cfg.blank?
+    return errors.add(:settings, 'abandon_webhook must be a hash') unless cfg.is_a?(Hash)
+
+    errors.add(:settings, 'abandon_webhook needs an https url') unless cfg['url'].to_s.match?(%r{\Ahttps://\S+\z})
+    errors.add(:settings, 'abandon_webhook: after_seconds >= 60') if cfg['after_seconds'].present? && cfg['after_seconds'].to_i < 60
+    return unless cfg['signals_limit'].present? && !cfg['signals_limit'].to_i.between?(1, 10)
+
+    errors.add(:settings, 'abandon_webhook: signals_limit 1 to 10')
   end
 
   def trigger_kind_valid
