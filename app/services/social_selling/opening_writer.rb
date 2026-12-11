@@ -111,6 +111,7 @@ class SocialSelling::OpeningWriter
   # Gera e grava no prospect (com a versão das regras). Devolve o texto ou nil.
   def assign(prospect)
     text = call(prospect)
+    text = SocialSelling::PlainText.clean(text) if text
     prospect.opening_message = text
     prospect.dossier = (prospect.dossier || {}).merge('abertura_versao' => VERSION) if text
     text

@@ -16,6 +16,7 @@ class AgentBots::MessageCreator
       content = rendered if rendered.present?
     end
 
+    content = SocialSelling::PlainText.clean(content) if SocialSelling::PlainText.applies?(conversation.inbox)
     media = Array(media)
     local_images = []
     if conversation.inbox.channel_type == 'Channel::Instagram' && SocialSelling::Diagnostic.active?(conversation) &&
