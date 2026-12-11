@@ -11,14 +11,16 @@ module Automations
     TIMEOUT = 15
     USER_AGENT = 'EvoCRM-Automations'
 
-    def self.call(session, action, result)
-      new(session, action, result).call
+    def self.call(session, action, result, event: 'automation.finished', extra: {})
+      new(session, action, result, event: event, extra: extra).call
     end
 
-    def initialize(session, action, result)
+    def initialize(session, action, result, event: 'automation.finished', extra: {})
       @session = session
       @action = action
       @result = result
+      @event = event
+      @extra = extra
       @automation = session.automation
       @conversation = session.conversation
     end
@@ -37,7 +39,7 @@ module Automations
 
     def payload
       {
-        'event' => 'automation.finished', 'session_id' => @session.id, 'result' => @result,
+        'event' => @event, 'session_id' => @session.id, 'result' => @result,
         'test' => @automation.status == 'test',
         'automation' => { 'id' => @automation.id, 'name' => @automation.name, 'client' => @automation.client },
         'inbox' => { 'id' => @conversation.inbox_id, 'name' => @conversation.inbox.name },
@@ -47,7 +49,7 @@ module Automations
         'ad' => ad,
         'started_at' => @session.created_at.utc.iso8601,
         'finished_at' => Time.current.utc.iso8601
-      }
+      }.merge(@extra)
     end
 
     private

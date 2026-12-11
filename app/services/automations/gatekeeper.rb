@@ -47,6 +47,7 @@ module Automations
         check_conversation_takeover!(session) and return
 
         note_inbound(session) if message.incoming?
+        LeadSignals.record(session, message) if message.incoming? && selection.blank?
 
         if selection && valid_tap?(session, selection)
           apply_tap(session, selection)

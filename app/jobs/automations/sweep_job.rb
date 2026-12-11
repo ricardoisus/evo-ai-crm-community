@@ -10,6 +10,7 @@ module Automations
       rescue StandardError => e
         Rails.logger.warn("[Automations::SweepJob] action failed (#{e.class})")
       end
+      Automations::AbandonNotice.sweep
     end
   end
 end

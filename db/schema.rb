@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_11_200000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_11_230000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -215,6 +215,9 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_11_200000) do
     t.datetime "last_inbound_at"
     t.string "input_id"
     t.text "reminder_question"
+    t.jsonb "signals", default: {}, null: false
+    t.datetime "abandon_notified_at"
+    t.integer "abandon_tries", default: 0, null: false
     t.index ["automation_id"], name: "index_automation_sessions_on_automation_id"
     t.index ["conversation_id"], name: "index_automation_sessions_on_conversation_id"
     t.index ["conversation_id"], name: "index_automation_sessions_one_open_per_conversation", unique: true, where: "((state)::text = ANY (ARRAY[('pending'::character varying)::text, ('inflight'::character varying)::text, ('waiting'::character varying)::text]))"
