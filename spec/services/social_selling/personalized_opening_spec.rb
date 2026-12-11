@@ -72,13 +72,13 @@ RSpec.describe 'Social Selling: abertura e follow-up personalizados' do
 
     it 'sem boas-vindas para quem não é novo seguidor, sem @ e sem empilhar observações' do
       args = { classe: 'vende_sem_revenda', tipo: 'pessoal', name: 'Jessica', observacao: 'bio cita a marca Maria Flor' }
-      welcome = "Oi, Jessica!\n\nVi que você chegou por aqui, seja muito bem-vinda!\n\nVi a Maria Flor na sua bio.\n\n" \
+      welcome = "Oi, Jessica!\n\nVi que você chegou por aqui, seja muito bem-vinda!\n\nQue legal a Maria Flor Semijoias!\n\n" \
                 'Hoje a Maria Flor trabalha com revendedoras?'
       expect(described_class.invalid_reason(welcome, **args)).to eq('boas_vindas_indevida')
       expect(described_class.invalid_reason(welcome, **args, welcome: true)).to be_nil
-      arroba = "Oi, Jessica!\n\nVi a @mariaflorsemijoias_ na sua bio.\n\nHoje a Maria Flor trabalha com revendedoras?"
+      arroba = "Oi, Jessica!\n\nQue legal a @mariaflorsemijoias_!\n\nHoje a Maria Flor trabalha com revendedoras?"
       expect(described_class.invalid_reason(arroba, **args)).to eq('arroba')
-      longa = "Oi, Jessica!\n\nVi a Maria Flor na sua bio.\n\nTambém notei que o grid mostra semijoias.\n\n" \
+      longa = "Oi, Jessica!\n\nQue legal a Maria Flor Semijoias!\n\nSemijoia é um mercado que eu acompanho muito.\n\n" \
               'Hoje a Maria Flor trabalha com revendedoras?'
       expect(described_class.invalid_reason(longa, **args)).to eq('paragrafos')
     end
@@ -86,18 +86,32 @@ RSpec.describe 'Social Selling: abertura e follow-up personalizados' do
     it 'recusa vida pessoal e comentário sobre perfil privado; "Cristo" não é primeiro nome' do
       args = { classe: 'inconclusivo', tipo: 'pessoal', name: 'Márcia', observacao: 'bio traz casada e perfil privado' }
       text = "Oi, Márcia, tudo bem?\n\nVi que o perfil está privado e a bio traz apenas casada.\n\nHoje você trabalha com revendedoras?"
-      expect(described_class.invalid_reason(text, **args)).to eq('vida_pessoal')
+      expect(described_class.invalid_reason(text, **args)).to eq('descreve_o_perfil')
+      familia = "Oi, Márcia, tudo bem?\n\nQue bonito ver uma mãe casada e empreendendo.\n\nHoje você trabalha com revendedoras?"
+      expect(described_class.invalid_reason(familia, **args)).to eq('vida_pessoal')
       expect(described_class.person_name(SocialSellingProspect.new(display_name: 'Cristo Leandro'))).to be_nil
       expect(described_class.person_name(SocialSellingProspect.new(display_name: 'Márcia  Reis'))).to eq('Márcia')
     end
 
+    it 'recusa abertura que descreve o perfil (bio, foto, aparência): soa stalker (Ricardo, 11/12/2026)' do
+      args = { classe: 'vende_sem_revenda', tipo: 'pessoal_com_marca', name: 'Jessica', observacao: 'a marca Maria Flor Semijoias' }
+      stalker = "Oi, Jessica!\n\nVi que a bio cita a Maria Flor Semijoias e a foto de perfil mostra você em um ambiente de loja, " \
+                "com aparência bem cuidada.\n\nHoje a Maria Flor Semijoias trabalha com revendedoras?"
+      expect(described_class.invalid_reason(stalker, **args)).to eq('descreve_o_perfil')
+      expect(described_class.invalid_reason(stalker)).to eq('descreve_o_perfil')
+      natural = "Oi, Jessica, tudo bem?\n\nQue legal a Maria Flor Semijoias!\n\n" \
+                'Hoje vocês vendem mais direto ou também trabalham com revendedoras?'
+      expect(described_class.invalid_reason(natural, **args)).to be_nil
+      expect(described_class::VERSION).to eq(3)
+    end
+
     it 'quem já recruta revendedoras não é perguntado se trabalha com revendedoras' do
-      text = "Oi, tudo bem?\n\nVi que vocês estão chamando novas revendedoras nos posts.\n\nHoje vocês trabalham com revendedoras?"
+      text = "Oi, tudo bem?\n\nVi que vocês estão chamando novas revendedoras.\n\nHoje vocês trabalham com revendedoras?"
       expect(described_class.invalid_reason(text, classe: 'vende_com_revendedoras', tipo: 'marca_loja', name: nil,
-                                                  observacao: 'chamando novas revendedoras nos posts')).to eq('pergunta_ja_respondida')
-      ok = "Oi, tudo bem?\n\nVi que vocês estão chamando novas revendedoras nos posts.\n\nComo está a entrada de gente nova aí?"
+                                                  observacao: 'chamando novas revendedoras')).to eq('pergunta_ja_respondida')
+      ok = "Oi, tudo bem?\n\nVi que vocês estão chamando novas revendedoras.\n\nComo está a entrada de gente nova aí?"
       expect(described_class.invalid_reason(ok, classe: 'vende_com_revendedoras', tipo: 'marca_loja', name: nil,
-                                                observacao: 'chamando novas revendedoras nos posts')).to be_nil
+                                                observacao: 'chamando novas revendedoras')).to be_nil
     end
 
     it 'gera pelo modelo, grava a versão e manda o histórico da conversa quando houver' do
