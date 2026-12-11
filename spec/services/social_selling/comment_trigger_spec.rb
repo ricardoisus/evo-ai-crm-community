@@ -102,6 +102,20 @@ RSpec.describe SocialSelling::CommentTrigger do
       expect(SocialSellingCommentEvent.pluck(:username)).to eq(['oricardohenrique_'])
     end
 
+    it 'conta da lista de teste passa mesmo com conversa existente, mas não repete' do
+      box
+      setting.update!(config: setting.config.merge('comment_only_usernames' => ['ana.souza']))
+      SocialSellingDirectThread.create!(inbox: box, username: 'ana.souza', seen_at: Time.current)
+      described_class.ingest(comment)
+      ev = SocialSellingCommentEvent.last
+      described_class.new(CT_IG).reply!(ev)
+      expect(ev.reload.status).to eq('enviado')
+      described_class.ingest(comment(id: '1805'))
+      ev2 = SocialSellingCommentEvent.find_by(comment_id: '1805')
+      described_class.new(CT_IG).reply!(ev2)
+      expect(ev2.reload).to have_attributes(status: 'ignorado', reason: 'repetido')
+    end
+
     context 'com o gatilho desligado (padrão)' do
       let(:enabled) { false }
 

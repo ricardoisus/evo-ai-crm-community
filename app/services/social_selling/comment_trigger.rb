@@ -179,6 +179,8 @@ class SocialSelling::CommentTrigger
     return 'repetido' if SocialSellingCommentEvent.where(inbox_id: event.inbox_id, igsid: event.igsid,
                                                          status: SocialSellingCommentEvent::REPLIED)
                                                   .where.not(id: event.id).exists?
+    # Conta da lista de teste já tem histórico com a caixa; no teste ela passa mesmo assim (a repetição continua barrada).
+    return nil if setting.comment_only_usernames.include?(event.username)
 
     existing_reason(event)
   end
