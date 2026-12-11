@@ -11,14 +11,18 @@ class Instagram::FetchContactAvatarJob < ApplicationJob
 
   def perform(contact_inbox_id)
     contact_inbox = find_contact_inbox(contact_inbox_id)
-    return unless avatar_missing_from_instagram_contact?(contact_inbox)
+    return unless profile_incomplete_on_instagram_contact?(contact_inbox)
 
     response = Instagram::ContactProfileFetcher.new(inbox: contact_inbox.inbox).call(contact_inbox.source_id)
     raise TransientProfileError, "Instagram profile HTTP #{response.code}" if retryable_response?(response)
 
     return log_unavailable_profile(response) unless response.success?
 
-    avatar_url = avatar_url_from(response)
+    profile = JSON.parse(response.body)
+    sync_name_and_handle(contact_inbox, profile)
+    avatar_url = avatar_url_from(profile)
+    return if contact_inbox.contact.avatar.attached?
+
     Avatar::AvatarFromUrlJob.perform_later(contact_inbox.contact, avatar_url) if avatar_url
   rescue JSON::ParserError => e
     Rails.logger.warn("[Instagram::FetchContactAvatarJob] Invalid profile response: #{e.message}")
@@ -30,8 +34,24 @@ class Instagram::FetchContactAvatarJob < ApplicationJob
     ContactInbox.includes(:inbox, contact: :avatar_attachment).find_by(id: contact_inbox_id)
   end
 
-  def avatar_missing_from_instagram_contact?(contact_inbox)
-    contact_inbox&.inbox&.instagram? && !contact_inbox.contact.avatar.attached?
+  def profile_incomplete_on_instagram_contact?(contact_inbox)
+    return false unless contact_inbox&.inbox&.instagram?
+
+    contact = contact_inbox.contact
+    !contact.avatar.attached? ||
+      Instagram::ContactDisplayName.placeholder?(contact.name, source_id: contact_inbox.source_id)
+  end
+
+  def sync_name_and_handle(contact_inbox, profile)
+    contact = contact_inbox.contact
+    Instagram::ContactDisplayName.apply(contact, profile, source_id: contact_inbox.source_id)
+    username = profile['username'].presence
+    return unless username
+
+    contact.update!(additional_attributes: (contact.additional_attributes || {}).merge(
+                      'social_profiles' => { 'instagram' => username },
+                      'social_instagram_user_name' => username
+                    ))
   end
 
   def retryable_response?(response)
@@ -42,8 +62,7 @@ class Instagram::FetchContactAvatarJob < ApplicationJob
     Rails.logger.warn("[Instagram::FetchContactAvatarJob] Profile request failed with HTTP #{response.code}")
   end
 
-  def avatar_url_from(response)
-    profile = JSON.parse(response.body)
+  def avatar_url_from(profile)
     profile['profile_pic'].presence || profile['profile_picture_url'].presence
   end
 end

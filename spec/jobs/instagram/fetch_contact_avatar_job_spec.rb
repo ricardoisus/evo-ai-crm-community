@@ -4,7 +4,7 @@ require 'rails_helper'
 
 RSpec.describe Instagram::FetchContactAvatarJob do
   let(:avatar) { instance_double(ActiveStorage::Attached::One, attached?: false) }
-  let(:contact) { instance_double(Contact, avatar: avatar) }
+  let(:contact) { instance_double(Contact, avatar: avatar, name: 'Maria Souza', additional_attributes: {}) }
   let(:inbox) { instance_double(Inbox, instagram?: true) }
   let(:contact_inbox) do
     instance_double(ContactInbox, id: 'contact-inbox-1', source_id: 'ig-user-1', inbox: inbox, contact: contact)
@@ -41,6 +41,35 @@ RSpec.describe Instagram::FetchContactAvatarJob do
     expect(Avatar::AvatarFromUrlJob).not_to receive(:perform_later)
 
     described_class.new.perform('contact-inbox-1')
+  end
+
+  context 'when the contact only has a placeholder name' do
+    let(:response) do
+      instance_double(
+        HTTParty::Response,
+        success?: true,
+        code: 200,
+        body: { username: 'maria.joias', profile_pic: 'https://cdn.example/avatar.jpg' }.to_json
+      )
+    end
+
+    before do
+      allow(contact).to receive(:name).and_return('shrill-sun-4821')
+      allow(contact).to receive(:update!)
+    end
+
+    it 'uses the @username as contact name and stores the handle even with an avatar' do
+      allow(avatar).to receive(:attached?).and_return(true)
+
+      expect(contact).to receive(:update!).with(name: '@maria.joias')
+      expect(contact).to receive(:update!).with(
+        additional_attributes: { 'social_profiles' => { 'instagram' => 'maria.joias' },
+                                 'social_instagram_user_name' => 'maria.joias' }
+      )
+      expect(Avatar::AvatarFromUrlJob).not_to receive(:perform_later)
+
+      described_class.new.perform('contact-inbox-1')
+    end
   end
 
   it 'skips profiles that Meta no longer makes available' do

@@ -16,18 +16,26 @@ class Instagram::WebhooksBaseService
     @contact = @contact_inbox.contact if @contact_inbox
 
     if @contact
+      sync_instagram_name(user)
       update_instagram_profile_link(user)
       sync_instagram_avatar(user)
       return
     end
 
     @contact_inbox = @inbox.channel.create_contact_inbox(
-      user['id'], user['name']
+      user['id'], Instagram::ContactDisplayName.from_profile(user)
     )
 
     @contact = @contact_inbox.contact
+    sync_instagram_name(user)
     update_instagram_profile_link(user)
     sync_instagram_avatar(user)
+  end
+
+  # Contatos criados sem nome ficam com um apelido aleatório (ou o id numérico).
+  # Troca pelo nome do perfil, ou pelo @usuário, assim que o Instagram devolver.
+  def sync_instagram_name(user)
+    Instagram::ContactDisplayName.apply(@contact, user, source_id: @contact_inbox&.source_id)
   end
 
   def update_instagram_profile_link(user)

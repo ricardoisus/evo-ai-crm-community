@@ -11,7 +11,9 @@ class Instagram::BackfillContactAvatarsJob < ApplicationJob
 
     batch = contact_inbox_batch(inbox_id, after_id)
     batch.each do |contact_inbox|
-      next if contact_inbox.contact.avatar.attached?
+      contact = contact_inbox.contact
+      next if contact.avatar.attached? &&
+              !Instagram::ContactDisplayName.placeholder?(contact.name, source_id: contact_inbox.source_id)
 
       Instagram::FetchContactAvatarJob.perform_later(contact_inbox.id)
     end
