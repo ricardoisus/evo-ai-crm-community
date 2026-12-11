@@ -18,7 +18,8 @@ class SocialSelling::FollowupWriter
     nome se ela foi tratada como marca/loja), e não cumprimente de novo como se fosse a primeira vez. Use o perfil para
     manter o assunto concreto (o que ela vende; se a classe é vende_com_revendedoras ela JÁ trabalha com revendedoras:
     nunca pergunte isso, fale de captação/ativação; se é revendedora/representante de outra marca, fale da equipe dela).
-    Nunca escreva @ de perfis. Siga a DIREÇÃO do número indicada (é guia de conteúdo, não texto para copiar).
+    Nunca descreva o perfil (fotos, bio, posts, "no perfil", "notei", "vi que"): soa vigilância; elogio curto à marca
+    pode. Nunca escreva @ de perfis. Siga a DIREÇÃO do número indicada (é guia de conteúdo, não texto para copiar).
     Formato: 2 ou 3 parágrafos curtos separados por linha em branco (\\n\\n); no máximo UMA pergunta, no fim (o
     follow-up 3 pode terminar sem pergunta, pedindo o WhatsApp com DDD); sem preço, reunião, horário, áudio, lista ou
     link; no máximo 1 emoji; nunca as palavras gancho, dossiê ou triagem.
@@ -67,6 +68,7 @@ class SocialSelling::FollowupWriter
     return 'paragrafos' if paras.size > 3
     return 'emoji' if t.scan(/\p{Extended_Pictographic}/).size > 1
     return 'arroba' if t.include?('@')
+    return 'descreve_o_perfil' if t.match?(SocialSelling::OpeningWriter::STALKER)
     return 'vida_pessoal' if t.match?(SocialSelling::OpeningWriter::PERSONAL)
     return 'pergunta_ja_respondida' if classe == 'vende_com_revendedoras' && t.match?(SocialSelling::OpeningWriter::ALREADY_ANSWERED)
     return 'uma_pergunta_no_fim' if questions > 1 || (questions == 1 && !t.end_with?('?'))

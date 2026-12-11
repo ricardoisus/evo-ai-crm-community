@@ -200,4 +200,11 @@ RSpec.describe 'Social Selling: follow-up pelo navegador do homelab' do
     ClimateControl.modify(SOCIAL_SELLING_GATEWAY_URL: nil) { step }
     expect(p.reload.status).to eq('sem_janela')
   end
+
+  it 'follow-up que descreve o perfil é recusado (mesma regra da abertura)' do
+    t = "Retomando por aqui.\n\nVi que a loja tem um catálogo bem claro no perfil. Hoje vocês trabalham com revendedoras?"
+    expect(SocialSelling::FollowupWriter.invalid_reason(t, number: 1)).to eq('descreve_o_perfil')
+    ok = "Retomando por aqui.\n\nHoje vocês trabalham com revendedoras?"
+    expect(SocialSelling::FollowupWriter.invalid_reason(ok, number: 1)).to be_nil
+  end
 end
