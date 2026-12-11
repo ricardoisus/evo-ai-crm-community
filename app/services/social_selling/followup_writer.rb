@@ -11,7 +11,8 @@ class SocialSelling::FollowupWriter
 
   PROMPT = <<~TXT.squish.freeze
     Você escreve um FOLLOW-UP de Direct do Instagram @incon.vendas para uma pessoa que recebeu a primeira mensagem da
-    Incon (assessoria para marcas que vendem com revendedoras em consignação) e ainda não respondeu. Português do Brasil,
+    Incon (assessoria para marcas que vendem com revendedoras em consignação) e não respondeu à última mensagem (se ela
+    já conversou antes, retome do ponto em que a conversa parou, sem fingir que é o primeiro contato). Português do Brasil,
     tom próximo, simples e respeitoso, como a mesma pessoa da equipe que escreveu antes. LEIA o histórico: não repita
     frases nem a pergunta já feitas, mantenha o mesmo tratamento (nome/"você"/"vocês") e a mesma saudação já usada (sem
     nome se ela foi tratada como marca/loja), e não cumprimente de novo como se fosse a primeira vez. Use o perfil para
