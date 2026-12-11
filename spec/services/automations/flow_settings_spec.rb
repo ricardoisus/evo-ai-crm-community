@@ -59,9 +59,9 @@ RSpec.describe 'Automation flow settings' do # rubocop:disable RSpec/DescribeCla
     Automations::Gatekeeper.observe(message, selection: selection)
   end
 
-  def step(items:, input_kind:, options: nil, commands: [], session_id: 'tb-1')
+  def step(items:, input_kind:, options: nil, commands: [], session_id: 'tb-1', input_id: nil)
     texts = items.select { |i| i['kind'] == 'text' }.map { |i| i['text'] }
-    Automations::Typebot::Client::Step.new(session_id, texts, commands, options, input_kind && 'x', items, input_kind)
+    Automations::Typebot::Client::Step.new(session_id, texts, commands, options, input_kind && 'x', items, input_kind, input_id)
   end
 
   def text(value) = { 'kind' => 'text', 'text' => value }
@@ -173,6 +173,45 @@ RSpec.describe 'Automation flow settings' do # rubocop:disable RSpec/DescribeCla
       expect(session.state).to eq('waiting')
       expect(session.input_kind).to eq('text')
       expect(session.prompt).to eq('Seu nome?')
+    end
+
+    it 'keeps_the_original_question_when_the_typebot_repeats_the_input_with_its_error_message' do
+      session.update!(typebot_session_id: 'tb-1', state: 'pending', answers: [{ 'answer' => 'xx', 'sent' => false }],
+                      input_kind: 'text', input_id: 'in-email', prompt: 'O seu melhor e-mail?')
+      allow(typebot).to receive(:continue).and_return(
+        step(items: [text('Não consegui ler essa resposta. Digite um e-mail válido.')], input_kind: 'text', options: [], input_id: 'in-email')
+      )
+      allow(adapter).to receive(:send_text).and_return('m1')
+      Automations::Delivery.new(session).call
+      expect(session.reload.prompt).to eq('O seu melhor e-mail?')
+    end
+
+    it 'takes_the_new_question_when_the_input_changes' do
+      session.update!(typebot_session_id: 'tb-1', state: 'pending', answers: [{ 'answer' => 'Maria', 'sent' => false }],
+                      input_kind: 'text', input_id: 'in-nome', prompt: 'Seu nome?')
+      allow(typebot).to receive(:continue).and_return(
+        step(items: [text('O seu melhor e-mail?')], input_kind: 'text', options: [], input_id: 'in-email')
+      )
+      allow(adapter).to receive(:send_text).and_return('m1')
+      Automations::Delivery.new(session).call
+      session.reload
+      expect(session.prompt).to eq('O seu melhor e-mail?')
+      expect(session.input_id).to eq('in-email')
+    end
+
+    it 'weaves_the_conversational_question_into_the_reminder' do
+      session.update!(state: 'waiting', input_kind: 'text', options: [], prompt: 'O seu melhor e-mail?',
+                      reminder_question: 'qual é o seu melhor e-mail?', last_inbound_at: 3.hours.ago)
+      automation.update!(settings: automation.settings.merge('reminders' => [{ 'after_seconds' => 60, 'text' => 'Passando aqui 🙂 só me responde aqui, {pergunta}' }]))
+      expect(adapter).to receive(:send_text).with('Passando aqui 🙂 só me responde aqui, qual é o seu melhor e-mail?').and_return('m1')
+      Automations::Delivery.new(session.reload).call
+    end
+
+    it 'without_a_conversational_form_the_question_follows_the_reminder_sentence' do
+      session.update!(state: 'waiting', input_kind: 'text', options: [], prompt: 'O seu melhor e-mail?', last_inbound_at: 3.hours.ago)
+      automation.update!(settings: automation.settings.merge('reminders' => [{ 'after_seconds' => 60, 'text' => 'Passando aqui 🙂 só me responde aqui, {pergunta}' }]))
+      expect(adapter).to receive(:send_text).with("Passando aqui 🙂 só me responde aqui:\n\nO seu melhor e-mail?").and_return('m1')
+      Automations::Delivery.new(session.reload).call
     end
 
     it 'stores_the_registration_data_and_posts_the_webhook_at_the_end' do

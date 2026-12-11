@@ -84,6 +84,16 @@ RSpec.describe Automations::Typebot::Client do
       expect(step.data).to eq('nome' => 'Maria Souza', 'Qual a cidade?' => 'Joinville')
     end
 
+    it 'reads the conversational form of the question from #crm lembrete' do
+      body[:messages] = [rich([{ text: 'O seu melhor e-mail?' }], [{ text: '#crm lembrete=qual é o seu melhor e-mail?' }])]
+      body[:input] = { id: 'in-email', type: 'email input', options: {} }
+      stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat").to_return(status: 200, body: body.to_json, headers: headers)
+      step = client.start('pub1')
+      expect(step.reminder_question).to eq('qual é o seu melhor e-mail?')
+      expect(step.input_id).to eq('in-email')
+      expect(step.texts).to eq(['O seu melhor e-mail?'])
+    end
+
     it 'sends prefilled variables to startChat' do
       stub = stub_request(:post, "#{base}/api/v1/typebots/pub1/startChat")
              .with(body: { prefilledVariables: { nome: 'Maria' } }.to_json)

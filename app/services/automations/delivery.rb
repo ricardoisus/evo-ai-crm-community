@@ -185,7 +185,7 @@ module Automations
       return unless send_items(balloons)
 
       options_with_ids = build_options_with_ids(step.options)
-      send_question(question, options_with_ids)
+      send_question(question, options_with_ids, step)
     end
 
     # --- Deliver a free-text question: the answer is typed and the Typebot validates it ------
@@ -195,14 +195,42 @@ module Automations
       return unless send_items(items)
 
       question = items.reverse.find { |item| item['kind'] == 'text' }&.dig('text').to_s
+      input_id = step.respond_to?(:input_id) ? step.input_id : nil
       persist do
-        @session.update!(state: 'waiting', options: [], input_kind: 'text', prompt: question, typed_at: nil)
+        # Same input block again = the Typebot is repeating the question after an invalid answer, and its balloon is
+        # the error message. The reminders must keep re-asking the original question, never quote the error.
+        repeated = repeated_input?(input_id) && @session.prompt.present?
+        question = @session.prompt if repeated
+        @session.update!(state: 'waiting', options: [], input_kind: 'text', prompt: question, input_id: input_id,
+                         reminder_question: reminder_question_for(step, repeated), typed_at: nil)
       end
+    end
+
+    # The question as it reads inside a reminder. A retry (same input, error balloon) keeps the one already stored.
+    def reminder_question_for(step, repeated)
+      own = step.respond_to?(:reminder_question) ? step.reminder_question : nil
+      own.presence || (repeated ? @session.reminder_question : nil)
+    end
+
+    # Reminder texts may carry `{pergunta}`: the question is woven into the sentence. Without a stored conversational
+    # form the original question follows the sentence in its own paragraph.
+    def reminder_text(intro)
+      return [intro, @session.prompt].map(&:to_s).reject(&:blank?).join("\n\n") unless intro.to_s.include?('{pergunta}')
+
+      if @session.reminder_question.present?
+        intro.sub('{pergunta}') { @session.reminder_question }
+      else
+        [intro.sub(/[,:]?\s*\{pergunta\}/, ':'), @session.prompt].map(&:to_s).reject(&:blank?).join("\n\n")
+      end
+    end
+
+    def repeated_input?(input_id)
+      input_id.present? && input_id == @session.input_id && @session.input_kind == 'text'
     end
 
     # Reminder or a new try after an invalid answer: the current question again, with the same options.
     def send_prompt_again(intro, reminder: false)
-      text = [intro, @session.prompt].map(&:to_s).reject(&:blank?).join("\n\n")
+      text = reminder_text(intro)
       choice = @session.options.present? && @session.input_kind != 'text'
       id = choice ? channel.send_choice(text, @session.options, @session.token) : channel.send_text(text)
       return if id.blank? # ambiguous send: stays inflight, never repeated
@@ -263,7 +291,7 @@ module Automations
       true
     end
 
-    def send_question(question, options_with_ids)
+    def send_question(question, options_with_ids, step = nil)
       id = channel.send_choice(question, options_with_ids, @session.token)
       return if id.blank?
 
@@ -274,6 +302,7 @@ module Automations
           options: options_with_ids,
           input_kind: 'choice',
           prompt: question,
+          reminder_question: reminder_question_for(step, false),
           typed_at: nil
         )
       end

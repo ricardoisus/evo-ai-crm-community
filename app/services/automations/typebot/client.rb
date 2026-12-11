@@ -6,9 +6,16 @@ module Automations
     class Client
       # items: the balloons in order, [{ 'kind' => 'text', 'text' => ... } | { 'kind' => 'image', 'url' => ... }].
       # input_kind: 'choice' (options), 'text' (free text the Typebot validates) or nil (end of flow).
-      Step = Struct.new(:session_id, :texts, :commands, :options, :raw_input_type, :items, :input_kind) do
+      # input_id: id of the Typebot input block; the same id again means the Typebot is repeating the question
+      # after an invalid answer (its balloon is then the error message, not the question).
+      Step = Struct.new(:session_id, :texts, :commands, :options, :raw_input_type, :items, :input_kind, :input_id) do
         def data
           commands.select { |c| c.first == :data }.to_h { |c| [c[1], c[2]] }
+        end
+
+        # `#crm lembrete=<pergunta em tom de conversa>`: how the question reads inside a reminder sentence.
+        def reminder_question
+          commands.find { |c| c.first == :reminder }&.last
         end
       end
 
@@ -81,7 +88,8 @@ module Automations
           items << { 'kind' => 'text', 'text' => text }
         end
         options, input_type, input_kind = parse_input(data['input'])
-        Step.new(session_id, texts, commands, options, input_type, items, input_kind)
+        input_id = data['input'].is_a?(Hash) ? data.dig('input', 'id').presence : nil
+        Step.new(session_id, texts, commands, options, input_type, items, input_kind, input_id)
       end
 
       def balloon_lines(message)
@@ -111,6 +119,7 @@ module Automations
         return [:human] if body == 'humano'
         return [:result, Regexp.last_match(1)] if body =~ /\Aresultado=([a-z0-9_]{1,40})\z/
         return parse_data(body.delete_prefix('dado ')) if body.start_with?('dado ')
+        return [:reminder, body.delete_prefix('lembrete=').strip[0, 300]] if body.start_with?('lembrete=') && body.length > 10
 
         [:unknown]
       end
