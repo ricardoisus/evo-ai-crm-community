@@ -116,6 +116,31 @@ RSpec.describe 'Social Selling: histórico do Direct antes do agente responder' 
     expect(SocialSelling::HistoryImport.hold?(bot, msg, 'message_created')).to be false
   end
 
+  it 'conversa que só tem o nosso follow-up (eco do navegador) retém a resposta e importa o começo do Direct' do
+    conversation.messages.create!(inbox: box, message_type: :outgoing, content: 'Passando para retomar', created_at: now - 1.hour)
+    msg = incoming('Pode sim')
+    expect(SocialSelling::HistoryImport.hold?(bot, msg, 'message_created')).to be true
+    stub_history
+    allow(listener).to receive(:dispatch_bot_payload)
+    SocialSelling::HistoryImportJob.perform_now(conversation.id)
+    expect(conversation.messages.where("source_id LIKE 'ig_direct:%'").count).to eq(4)
+    expect(listener).to have_received(:dispatch_bot_payload).once
+  end
+
+  it 'conversa que começa pela abertura do Social Selling não é retida (a Evo já tem o começo)' do
+    SocialSellingProspect.create!(inbox: box, username: 'thaisoliveira.semijoias', origin: 'novo_seguidor', status: 'abordado',
+                                  approached_at: now - 1.hour, opening_message: "Oi, Thaís!\n\nComo vão as vendas?")
+    conversation.messages.create!(inbox: box, message_type: :outgoing, content: "Oi, Thaís!\n\nComo vão as  vendas?", created_at: now - 1.hour)
+    msg = incoming('Vão bem')
+    expect(SocialSelling::HistoryImport.hold?(bot, msg, 'message_created')).to be false
+
+    marked = Conversation.create!(inbox: box, contact: contact, contact_inbox: conversation.contact_inbox, status: :open)
+    marked.messages.create!(inbox: box, message_type: :outgoing, content: 'Abertura', created_at: now - 1.hour,
+                            content_attributes: { 'social_selling_opening' => true })
+    msg2 = marked.messages.create!(inbox: box, message_type: :incoming, content: 'Oi', sender: contact, created_at: now)
+    expect(SocialSelling::HistoryImport.hold?(bot, msg2, 'message_created')).to be false
+  end
+
   it 'caixa sem Social Selling ou sem o navegador configurado segue como antes' do
     msg = incoming('Oi')
     ClimateControl.modify(SOCIAL_SELLING_GATEWAY_URL: '') do

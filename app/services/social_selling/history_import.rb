@@ -81,8 +81,25 @@ module SocialSelling::HistoryImport
     false
   end
 
+  # Primeira mensagem da pessoa numa conversa que pode não ter o começo do Direct (11/12/2026): conversa vazia, ou só
+  # com mensagens nossas que não começam pela abertura do próprio Social Selling. Caso real: follow-up pelo navegador
+  # de uma conversa antiga do Direct; o eco do follow-up cria a conversa na Evo, e sem isto o agente responderia sem o
+  # que foi conversado antes. Abertura do Social Selling como primeira mensagem = a Evo já tem o começo; não retém.
   def first_message?(conversation, message)
-    !conversation.messages.where(private: false, message_type: %i[incoming outgoing]).where.not(id: message.id).exists?
+    others = conversation.messages.where(private: false, message_type: %i[incoming outgoing]).where.not(id: message.id)
+    return true unless others.exists?
+    return false if others.where(message_type: :incoming).exists? || others.where(source: :imported).exists?
+
+    !starts_with_opening?(conversation, others.reorder(:created_at).first)
+  end
+
+  def starts_with_opening?(conversation, first)
+    return true if (first.content_attributes || {})['social_selling_opening']
+
+    username = username_for(conversation)
+    opening = username && SocialSellingProspect.where(inbox_id: conversation.inbox_id, username: username)
+                                               .where.not(approached_at: nil).pick(:opening_message)
+    opening.present? && norm(first.content) == norm(opening)
   end
 
   # Importa o histórico de `data` (resposta do gateway) na conversa e na sessão do agente. Retorna quantas mensagens.
