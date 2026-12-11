@@ -447,7 +447,7 @@ class SocialSelling::LeadHandoff
     at = Time.zone.parse(st['sent_at'].to_s)&.in_time_zone(ZONE)&.strftime('%d/%m %H:%M')
     email = f['email'].presence || 'não informado em 5 min (se chegar depois, atualizo a Clint)'
     lines = ["#{'[TESTE] ' if st['teste']}[IA] Lead enviado ao time comercial (SDR) às #{at}.",
-             "WhatsApp: #{f['whatsapp'].presence || '—'} · E-mail: #{email} · Segmento: #{f['segmento'].presence || '—'}",
+             "WhatsApp: #{f['whatsapp'].presence || 'não informado'}, e-mail: #{email}, segmento: #{f['segmento'].presence || 'não informado'}",
              "A IA foi desligada nesta conversa (etiqueta #{AgentBots::ConversationAiSwitch::LABEL}). " \
              'Para religar, use o interruptor "Atendimento por IA".']
     lines << "Anotações enviadas:\n#{lead_payload(st)[:nota]}" if lead_payload(st)[:nota].present?

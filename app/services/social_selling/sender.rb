@@ -101,7 +101,8 @@ class SocialSelling::Sender
     conv = open_conversation(prospect)
     return Result.new(ok: false, code: 'ia_desativada') if conv.label_list.include?(LABEL)
 
-    message = conv.messages.create!(inbox_id: @inbox.id, message_type: :outgoing, content: text, sender: sender_user)
+    message = conv.messages.create!(inbox_id: @inbox.id, message_type: :outgoing, content: SocialSelling::PlainText.clean(text),
+                                    sender: sender_user)
     prospect.conversation = conv
     Result.new(ok: true, code: 'enviado', message: message)
   rescue StandardError => e
