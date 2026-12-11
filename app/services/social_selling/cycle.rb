@@ -32,6 +32,7 @@ class SocialSelling::Cycle
   OUTCOME_IDLE = 1.hour
   BROWSER_LEASE = SocialSelling::Gateway::MESSAGE_TIMEOUT + 60
   FOLLOWUP_TRIES = 3 # tentativas de gerar o texto de cada follow-up antes de desistir dele
+  BROWSER_HISTORY_LIMIT = 30 # mensagens do Direct lidas antes de um follow-up pelo navegador
 
   attr_reader :setting
   attr_accessor :lease_held # true quando quem chama segura o lease da caixa (passo do ciclo ou OpenJob)
@@ -332,11 +333,16 @@ class SocialSelling::Cycle
     return if setting.counters['followups'].to_i >= setting[:max_followups_per_day].to_i
 
     excluded = setting.excluded_usernames.to_set
-    prospects.where(status: 'abordado').where.not(conversation_id: nil).order(:last_outgoing_at).each do |p|
+    route, = browser_followup_route
+    prospects.where(status: 'abordado').where.not(last_outgoing_at: nil).order(:last_outgoing_at).each do |p|
       next if excluded.include?(p.username) # lista de exclusão vale para qualquer envio
       next if replied?(p) # respondeu e o sync ainda não marcou: o agente conduz
       next if followup_failures(p, p.followups_sent + 1) >= FOLLOWUP_TRIES
 
+      due = setting.business_time(p.last_outgoing_at + setting[:followup_after_hours].to_f.hours)
+      next if Time.current < due
+
+      # o último follow-up também ganha o prazo para a pessoa responder antes de virar perdido
       if p.followups_sent >= setting[:max_followups].to_i
         p.status = 'perdido'
         p.outcome = 'perdido'
@@ -346,18 +352,72 @@ class SocialSelling::Cycle
         p.save!
         next
       end
-      due = setting.business_time(p.last_outgoing_at + setting[:followup_after_hours].to_f.hours)
-      next if Time.current < due
 
-      unless p.window_open?
-        p.status = 'sem_janela'
-        p.add_event('sem_janela', 'Follow-up não enviado: a janela de 24 h da Meta fechou')
-        p.save!
-        next
-      end
-      return followup!(p, p.followups_sent + 1)
+      # API oficial quando a pessoa escreveu nas últimas 24 h; senão o navegador do homelab (11/12/2026: aberturas pelo
+      # navegador vão a quem nunca escreveu, então só ele alcança essas pessoas). Navegador sem vez agora: espera.
+      return followup!(p, p.followups_sent + 1) if p.conversation_id && p.window_open?
+      return followup_by_browser!(p, p.followups_sent + 1) if route == :ok
+      next if route == :wait
+
+      p.status = 'sem_janela'
+      p.add_event('sem_janela', 'Follow-up não enviado: a janela de 24 h da Meta fechou')
+      p.save!
     end
     nil
+  end
+
+  # Navegador para follow-up: configurado, no horário, sem pausa e com vez no limite diário de follow-ups.
+  # Não depende da leitura do Direct (só vale para quem já foi abordado, então nunca abre conversa nova).
+  def browser_followup_route
+    return [:none, nil] unless SocialSelling::Gateway.configured?(setting)
+    return [:wait, 'fora do horário'] unless setting.in_business_hours?
+    return [:wait, 'navegador pausado'] if setting.browser_paused?
+
+    [:ok, nil]
+  end
+
+  # Follow-up pelo navegador do homelab (11/12/2026, Ricardo). Antes de escrever, lê a conversa no Direct: se a pessoa
+  # respondeu (a resposta pode não ter chegado à Evo ligada ao prospect), nada sai e ela passa a "respondeu"; o histórico
+  # lido é o contexto do FollowupWriter. Chave de idempotência por número e tentativa: o gateway nunca manda duas vezes.
+  def followup_by_browser!(prospect, number)
+    setting.extend_lease!(BROWSER_LEASE * 2) if lease_held
+    gateway = SocialSelling::Gateway.new(setting)
+    data = gateway.thread(prospect.username, limit: BROWSER_HISTORY_LIMIT)
+    msgs = Array(data['messages']).select { |m| %w[entrada saida].include?(m['direction']) }
+    return followup_failed(prospect, number, 'sem_historico', 'a conversa no Direct não tem mensagens nossas') if
+      msgs.none? { |m| m['direction'] == 'saida' }
+    return browser_replied!(prospect, msgs.last) if msgs.last['direction'] == 'entrada'
+
+    text = SocialSelling::FollowupWriter.new(setting).call(prospect, number, history: self.class.direct_history_text(msgs))
+    return followup_without_text(prospect, number) if text.blank?
+
+    setting.extend_lease!(BROWSER_LEASE) if lease_held
+    key = "#{prospect.id}:followup#{number}:#{followup_failures(prospect, number)}"
+    res = gateway.send_message(username: prospect.username, text: text, idempotency_key: key)
+    if %w[enviado incerto].include?(res['status'])
+      browser_followup_sent(prospect, number, res, uncertain: res['status'] == 'incerto')
+    else
+      followup_failed(prospect, number, "navegador_#{res['motivo'].presence || 'nao_enviado'}", 'nada saiu', browser: true)
+    end
+  rescue SocialSelling::Gateway::Blocked => e
+    SocialSelling::Browser.block!(setting, e.motivo)
+    result('navegador_bloqueado', e.motivo, prospect)
+  rescue SocialSelling::Gateway::Busy, SocialSelling::Gateway::Unavailable => e
+    result(e.is_a?(SocialSelling::Gateway::Busy) ? 'navegador_ocupado' : 'navegador_indisponivel', e.code, prospect)
+  rescue SocialSelling::Gateway::NotFound
+    followup_failed(prospect, number, 'conversa_nao_encontrada', 'a conversa não foi achada no Direct')
+  rescue SocialSelling::Gateway::Uncertain, SocialSelling::Gateway::KeyReused => e
+    # o pedido pode ter chegado: conta como enviado (nunca arriscar a mensagem dupla) e pede conferência
+    browser_followup_sent(prospect, number, { 'motivo' => e.code }, uncertain: true)
+  rescue SocialSelling::Gateway::Error => e
+    followup_failed(prospect, number, "navegador_#{e.code}", 'nada saiu', browser: true)
+  end
+
+  def self.direct_history_text(msgs)
+    msgs.last(BROWSER_HISTORY_LIMIT).map do |m|
+      at = Time.zone.parse(m['sent_at'].to_s)&.in_time_zone('America/Sao_Paulo')&.strftime('%d/%m %H:%M')
+      "[#{at}] #{m['direction'] == 'entrada' ? 'Pessoa' : 'Incon'}: #{m['text'].to_s.squish.first(400)}"
+    end.join("\n")
   end
 
   def opening_due
@@ -545,6 +605,46 @@ class SocialSelling::Cycle
 
   def followup_failures(prospect, number)
     (prospect.dossier || {}).dig('followup_falhas', number.to_s).to_i
+  end
+
+  # Follow-up pelo navegador saiu (ou pode ter saído): conta como enviado, igual ao follow-up pela API.
+  def browser_followup_sent(prospect, number, res, uncertain:)
+    setting.bump!('followups', true)
+    setting.bump!('browser_followups', true)
+    prospect.followups_sent += 1
+    prospect.last_outgoing_at = Time.current
+    prospect.status = 'abordado'
+    prospect.error_code = nil
+    prospect.browser_thread_id ||= res['thread_id'].presence
+    prospect.add_event('followup', "Follow-up #{number} enviado pelo navegador")
+    prospect.add_event('envio_incerto', "Follow-up #{number}: envio incerto (#{res['motivo'] || 'não confirmado'}); conferir no Instagram") if uncertain
+    prospect.save!
+    setting.update_columns(next_send_at: Time.current + setting.random_interval('followup'))
+    result('followup', "Follow-up #{number}: #{uncertain ? 'envio incerto' : 'enviado pelo navegador'} para @#{prospect.username}", prospect)
+  end
+
+  # A conversa no Direct termina com mensagem da pessoa: ela respondeu e nada sai (o agente/equipe conduz).
+  def browser_replied!(prospect, last)
+    at = Time.zone.parse(last['sent_at'].to_s) || Time.current
+    prospect.last_incoming_at = [prospect.last_incoming_at, at].compact.max
+    prospect.status = 'respondeu'
+    prospect.add_event('respondeu', 'A pessoa respondeu no Direct (lido pelo navegador antes do follow-up): nada foi enviado')
+    SocialSelling::Pipeline.move(setting, prospect, 'qualificacao')
+    prospect.save!
+    result('respondeu', prospect.username, prospect)
+  end
+
+  # Nada saiu: conta a tentativa deste número (FOLLOWUP_TRIES e desiste) e, se foi o navegador, a falha seguida.
+  def followup_failed(prospect, number, code, detail, browser: false)
+    fails = (prospect.dossier || {})['followup_falhas'].to_h
+    fails[number.to_s] = fails[number.to_s].to_i + 1
+    prospect.dossier = (prospect.dossier || {}).merge('followup_falhas' => fails)
+    prospect.error_code = code.first(60)
+    extra = fails[number.to_s] >= FOLLOWUP_TRIES ? '; desistiu deste follow-up automático (enviar à mão, se fizer sentido)' : ''
+    prospect.add_event('erro', "Follow-up #{number} pelo navegador não enviado (#{code}): #{detail}#{extra}")
+    prospect.save!
+    browser_error!(code) if browser
+    result('followup', "Follow-up #{number}: #{code} para @#{prospect.username}", prospect)
   end
 
   def followup_without_text(prospect, number)

@@ -67,7 +67,7 @@ class SocialSellingSetting < ApplicationRecord
                 direct_sync_enabled direct_sync_hours history_import_enabled lead_test_usernames
                 comment_trigger_enabled comment_only_usernames comment_keywords comment_public_reply_enabled comment_public_replies
                 comment_private_reply comment_button_title diagnostic_reminder_hours diagnostic_reminder_text].freeze
-  COUNTER_KEYS = %w[day openings followups browser_openings consecutive_errors].freeze
+  COUNTER_KEYS = %w[day openings followups browser_openings browser_followups consecutive_errors].freeze
 
   belongs_to :inbox
 
@@ -111,7 +111,7 @@ class SocialSellingSetting < ApplicationRecord
     s = state || {}
     return s.slice(*COUNTER_KEYS) if s['day'] == today_key
 
-    { 'day' => today_key, 'openings' => 0, 'followups' => 0, 'browser_openings' => 0,
+    { 'day' => today_key, 'openings' => 0, 'followups' => 0, 'browser_openings' => 0, 'browser_followups' => 0,
       'consecutive_errors' => s['consecutive_errors'].to_i }
   end
 
