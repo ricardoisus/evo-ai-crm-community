@@ -249,21 +249,22 @@ RSpec.describe SocialSelling::LeadHandoff do
       at
     end
 
-    it 'falha na conexão/TLS: tenta 6 vezes em ~30 min, sem lead duplicado, e só então avisa (IA segue ligada)' do
+    it 'falha na conexão/TLS: tenta 42 vezes em ~3,5 h, sem lead duplicado, e só então avisa (IA segue ligada)' do
       stub_request(:post, HOOK).to_raise(Net::OpenTimeout)
       handoff(t0).register!(lead_args.merge('email' => 'carla@exemplo.com'))
       handoff(t0).deliver!('deliver')
       expect(st).to include('status' => 'enviando', 'last_error' => 'open_timeout', 'attempts' => 1)
       expect(Time.zone.parse(st['retry_at'])).to eq(t0 + 1.minute)
-      expect(SocialSelling::LeadHandoff::DELIVERY_RETRIES.sum).to eq(30.minutes)
+      expect(SocialSelling::LeadHandoff::DELIVERY_RETRIES.first(5).sum).to eq(30.minutes)
+      expect(SocialSelling::LeadHandoff::DELIVERY_RETRIES.sum).to eq(210.minutes)
 
       last = deliver_attempts(t0)
-      expect(a_request(:post, HOOK)).to have_been_made.times(6)
-      expect(last).to eq(t0 + 30.minutes)
-      expect(st).to include('status' => 'erro', 'attempts' => 6)
+      expect(a_request(:post, HOOK)).to have_been_made.times(42)
+      expect(last).to eq(t0 + 210.minutes)
+      expect(st).to include('status' => 'erro', 'attempts' => SocialSelling::LeadHandoff::DELIVERY_RETRIES.size + 1)
       expect(conversation.reload.label_list).to be_empty
       note = conversation.messages.where(private: true).last.content
-      expect(note).to include('NÃO chegou ao time comercial', '6 tentativas')
+      expect(note).to include('NÃO chegou ao time comercial', '42 tentativas')
       expect(handoff(last + 1.minute).register!('email' => 'x@y.com')).to include(status: 'erro')
     end
 
