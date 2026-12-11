@@ -14,9 +14,7 @@ class Instagram::FetchContactAvatarJob < ApplicationJob
     return unless profile_incomplete_on_instagram_contact?(contact_inbox)
 
     response = Instagram::ContactProfileFetcher.new(inbox: contact_inbox.inbox).call(contact_inbox.source_id)
-    raise TransientProfileError, "Instagram profile HTTP #{response.code}" if retryable_response?(response)
-
-    return log_unavailable_profile(response) unless response.success?
+    return sync_from_conversations(contact_inbox) unless response.success?
 
     profile = JSON.parse(response.body)
     sync_name_and_handle(contact_inbox, profile)
@@ -54,12 +52,16 @@ class Instagram::FetchContactAvatarJob < ApplicationJob
                     ))
   end
 
-  def retryable_response?(response)
-    response.code.to_i == 429 || response.code.to_i >= 500
-  end
+  # O perfil por id falha (HTTP 500/4xx) para contatos sem interação recente. O @usuario
+  # ainda sai da lista de conversas do canal.
+  def sync_from_conversations(contact_inbox)
+    username = Instagram::ParticipantUsernames.new(inbox: contact_inbox.inbox).call[contact_inbox.source_id]
+    if username.blank?
+      Rails.logger.warn('[Instagram::FetchContactAvatarJob] Profile unavailable and no username in conversations')
+      return
+    end
 
-  def log_unavailable_profile(response)
-    Rails.logger.warn("[Instagram::FetchContactAvatarJob] Profile request failed with HTTP #{response.code}")
+    sync_name_and_handle(contact_inbox, { 'username' => username })
   end
 
   def avatar_url_from(profile)
