@@ -23,8 +23,12 @@ class SocialSelling::Triage
 
   SCHEMA = {
     type: 'object', additionalProperties: false,
-    required: %w[classe segmento sinais gancho confianca estagio_visual grid foto_perfil abordagem decisao motivo_decisao genero],
+    required: %w[classe segmento sinais gancho confianca estagio_visual grid foto_perfil abordagem decisao motivo_decisao genero
+                 revende_marca_de_terceiros],
     properties: {
+      revende_marca_de_terceiros: { type: 'boolean',
+                                    description: 'true se a pessoa revende ou distribui catálogo/produto de marca de OUTRA empresa ' \
+                                                 '(venda direta, consultora, representante), em vez de ter marca própria.' },
       decisao: { type: 'string', enum: %w[abordar nao_abordar] },
       motivo_decisao: { type: 'string', description: '1 frase com o fato visto que sustenta a decisão.' },
       classe: { type: 'string', enum: CLASSES },
@@ -44,12 +48,16 @@ class SocialSelling::Triage
     Você faz a triagem de um perfil do Instagram para a Incon, assessoria para marcas que vendem com revendedoras em
     consignação (semijoias, bijuteria, moda, lingerie, cosméticos). Use SOMENTE o que for fornecido (texto do perfil,
     descrição feita por uma pessoa da equipe e imagens). Nunca invente; 'gancho' deve estar literalmente no material.
-    Classes: vende_com_revendedoras (sinais de rede de revenda/consignado/cadastro de revendedoras); vende_sem_revenda
+    Classes: vende_com_revendedoras (marca PRÓPRIA com sinais de rede de revenda/consignado/cadastro de revendedoras); vende_sem_revenda
     (marca/loja que vende, sem sinal de revenda); nao_vende (cliente final, criador de conteúdo sem produto, perfil sem
     negócio); inconclusivo (perfil pessoal ou dados insuficientes para saber).
     DECISÃO (decisao): a Incon aborda quem pode ser dono(a) de marca ou ter condição de começar/contratar.
     nao_abordar: quem trabalha com marketing, agência, tráfego pago, social media, consultoria, assessoria ou mentoria
-    para empresas (par ou concorrente, classe nao_vende); criança/adolescente; perfil sem cuidado (fotos amadoras ou aleatórias,
+    para empresas (par ou concorrente, classe nao_vende); REVENDEDOR(A), CONSULTOR(A) OU DISTRIBUIDOR(A) DE MARCA DE
+    TERCEIROS: perfil que divulga catálogos de venda direta de outras empresas (Natura, Avon, Boticário, Eudora, Jequiti,
+    Hinode, Mary Kay, Abelha Rainha, Quatro Estações, Odorata, Tupperware, Demillus, Racco e afins), mesmo convidando
+    pessoas para 'seja uma consultora/revendedora' dessas marcas: não é dono(a) de marca, e
+    revende_marca_de_terceiros=true (Ricardo, 11/12/2026); criança/adolescente; perfil sem cuidado (fotos amadoras ou aleatórias,
     selfies soltas) e sem nenhum sinal de negócio ou renda (panfleto genérico de terceiros, conta abandonada, só memes); perfil de outro país sem relação com o Brasil.
     abordar: marca/negócio real (mesmo com perfil fechado ou bio curta); e PERFIL PESSOAL de adulto com sinais de
     seriedade/renda (profissão qualificada como engenharia, saúde, direito, agro; formação; fotos cuidadas de família ou

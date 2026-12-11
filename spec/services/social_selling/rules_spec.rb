@@ -23,6 +23,20 @@ RSpec.describe 'Social Selling: regras' do
       expect(described_class.call({ 'fonte' => 'sem_dados', 'classe' => 'inconclusivo' }).first).to be(false)
       expect(described_class.call({ 'fonte' => 'sem_dados' }, force: true).first).to be(true)
     end
+
+    it 'recusa revendedor(a) de catálogo de marca de terceiros (caso @rogeriodiniz999, 11/12/2026)' do
+      rogerio = { 'fonte' => 'business_discovery', 'classe' => 'vende_com_revendedoras', 'decisao' => 'abordar',
+                  'motivo_decisao' => 'Divulga “Império dos Catálogos” com convite para ser consultora/revendedora.',
+                  'sinais' => ['“Seja uma revendedora”', 'marcas citadas: Quatro Estações, Abelha Rainha, Odorata'] }
+      expect(described_class.call(rogerio).first).to be(false)
+      expect(described_class.call(rogerio.merge('revende_marca_de_terceiros' => true, 'sinais' => [],
+                                                'motivo_decisao' => 'Recruta consultoras')).first).to be(false)
+      dona = { 'fonte' => 'business_discovery', 'classe' => 'vende_com_revendedoras', 'decisao' => 'abordar',
+               'revende_marca_de_terceiros' => false, 'motivo_decisao' => 'Marca própria de semijoias com catálogo para revendedoras.',
+               'sinais' => ['“Seja uma revendedora”', 'catálogo da coleção nova'] }
+      expect(described_class.call(dona).first).to be(true)
+      expect(described_class.call(rogerio, force: true).first).to be(true)
+    end
   end
 
   describe SocialSellingSetting do
