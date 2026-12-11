@@ -72,21 +72,33 @@ RSpec.describe Instagram::FetchContactAvatarJob do
     end
   end
 
-  it 'skips profiles that Meta no longer makes available' do
-    unavailable = instance_double(HTTParty::Response, success?: false, code: 400)
-    allow(fetcher).to receive(:call).and_return(unavailable)
-    allow(Rails.logger).to receive(:warn)
+  context 'when the profile request fails' do
+    let(:failure) { instance_double(HTTParty::Response, success?: false, code: 500) }
+    let(:participants) { instance_double(Instagram::ParticipantUsernames) }
 
-    expect(Avatar::AvatarFromUrlJob).not_to receive(:perform_later)
+    before do
+      allow(fetcher).to receive(:call).and_return(failure)
+      allow(Rails.logger).to receive(:warn)
+      allow(Instagram::ParticipantUsernames).to receive(:new).with(inbox: inbox).and_return(participants)
+      allow(contact).to receive(:name).and_return('shrill-sun-4821')
+    end
 
-    described_class.new.perform('contact-inbox-1')
-  end
+    it 'takes the @username from the conversation participants' do
+      allow(participants).to receive(:call).and_return('ig-user-1' => 'maria.joias')
 
-  it 'raises a retryable error for transient Meta failures' do
-    transient_failure = instance_double(HTTParty::Response, success?: false, code: 500)
-    allow(fetcher).to receive(:call).and_return(transient_failure)
+      expect(contact).to receive(:update!).with(name: '@maria.joias')
+      expect(contact).to receive(:update!).with(hash_including(:additional_attributes))
+      expect(Avatar::AvatarFromUrlJob).not_to receive(:perform_later)
 
-    expect { described_class.new.perform('contact-inbox-1') }
-      .to raise_error(Instagram::FetchContactAvatarJob::TransientProfileError)
+      described_class.new.perform('contact-inbox-1')
+    end
+
+    it 'does nothing when the contact is not in any conversation' do
+      allow(participants).to receive(:call).and_return({})
+
+      expect(contact).not_to receive(:update!)
+
+      described_class.new.perform('contact-inbox-1')
+    end
   end
 end
