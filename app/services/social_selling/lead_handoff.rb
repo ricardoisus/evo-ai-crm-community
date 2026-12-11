@@ -29,8 +29,11 @@ class SocialSelling::LeadHandoff
   # não saiu (SocialSelling::LeadWebhook::Result#retryable); se saiu e a resposta se perdeu (#uncertain), não repete,
   # para não criar dois negócios na Clint, e a nota pede conferência. Gravar o e-mail é seguro de repetir (mesmo valor
   # no mesmo contato), então a atualização tardia insiste em qualquer falha, menos as definitivas (EMAIL_FINAL).
-  DELIVERY_RETRIES = [1.minute, 2.minutes, 4.minutes, 8.minutes, 15.minutes].freeze
-  EMAIL_RETRIES = DELIVERY_RETRIES
+  # Medido em 11/12/2026: de dentro dos containers do Swarm só ~1 em 8 conexões ao n8n da Incon passa do TLS
+  # (Net::OpenTimeout; MTU, ver mapa de acessos). Só se repete quando nada saiu, então não duplica: depois das 5
+  # primeiras, uma tentativa a cada 5 min por mais 3 h (41 ao todo; perda esperada < 1%).
+  DELIVERY_RETRIES = ([1.minute, 2.minutes, 4.minutes, 8.minutes, 15.minutes] + Array.new(36, 5.minutes)).freeze
+  EMAIL_RETRIES = DELIVERY_RETRIES.first(5).freeze
   EMAIL_FINAL = %w[dados_invalidos varios_contatos nao_configurado sem_whatsapp].freeze
   EMAIL = /[A-Z0-9._%+\-]+@[A-Z0-9\-]+(?:\.[A-Z0-9\-]+)*\.[A-Z]{2,}/i
   # Respostas do diagnóstico pelo Direct (comentário "venda/vendas"; SocialSelling::Diagnostic::ANSWER_FIELDS): o rótulo do
@@ -366,7 +369,7 @@ class SocialSelling::LeadHandoff
 
   def elapsed_since_first(st)
     first = Time.zone.parse(st['first_try_at'].to_s)
-    first ? "#{((now - first) / 60).round} min" : 'cerca de 30 min'
+    first ? "#{((now - first) / 60).round} min" : 'cerca de 3,5 h'
   end
 
   def stuck!(st)
