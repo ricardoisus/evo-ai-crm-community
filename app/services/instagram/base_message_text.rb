@@ -37,8 +37,8 @@ class Instagram::BaseMessageText < Instagram::WebhooksBaseService
       Rails.logger.info("[Instagram::BaseMessageText] First message from contact, ensuring contact exists")
       ensure_contact(contact_id)
       Rails.logger.info("[Instagram::BaseMessageText] After ensure_contact, contact_inbox: #{@contact_inbox.inspect}")
-    elsif !@contact_inbox.contact.avatar.attached?
-      Rails.logger.info("[Instagram::BaseMessageText] Contact avatar missing, refreshing Instagram profile")
+    elsif profile_incomplete?(@contact_inbox, contact_id)
+      Rails.logger.info("[Instagram::BaseMessageText] Contact avatar or name missing, refreshing Instagram profile")
       ensure_contact(contact_id)
     end
 
@@ -61,6 +61,11 @@ class Instagram::BaseMessageText < Instagram::WebhooksBaseService
   end
 
   private
+
+  def profile_incomplete?(contact_inbox, ig_scope_id)
+    contact = contact_inbox.contact
+    !contact.avatar.attached? || Instagram::ContactDisplayName.placeholder?(contact.name, source_id: ig_scope_id)
+  end
 
   def instagram_and_contact_ids
     if agent_message_via_echo?

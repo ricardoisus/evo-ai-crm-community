@@ -6,10 +6,10 @@ RSpec.describe Instagram::BackfillContactAvatarsJob do
   let(:inbox) { instance_double(Inbox, id: 'inbox-1', instagram?: true) }
   let(:missing_avatar) { instance_double(ActiveStorage::Attached::One, attached?: false) }
   let(:existing_avatar) { instance_double(ActiveStorage::Attached::One, attached?: true) }
-  let(:missing_contact) { instance_double(Contact, avatar: missing_avatar) }
-  let(:existing_contact) { instance_double(Contact, avatar: existing_avatar) }
-  let(:missing_contact_inbox) { instance_double(ContactInbox, id: 'ci-1', contact: missing_contact) }
-  let(:existing_contact_inbox) { instance_double(ContactInbox, id: 'ci-2', contact: existing_contact) }
+  let(:missing_contact) { instance_double(Contact, avatar: missing_avatar, name: 'Maria') }
+  let(:existing_contact) { instance_double(Contact, avatar: existing_avatar, name: 'Joana') }
+  let(:missing_contact_inbox) { instance_double(ContactInbox, id: 'ci-1', source_id: 'ig-1', contact: missing_contact) }
+  let(:existing_contact_inbox) { instance_double(ContactInbox, id: 'ci-2', source_id: 'ig-2', contact: existing_contact) }
   let(:job) { described_class.new }
 
   before do
@@ -20,6 +20,15 @@ RSpec.describe Instagram::BackfillContactAvatarsJob do
   it 'enqueues only contacts that still lack an avatar' do
     expect(Instagram::FetchContactAvatarJob).to receive(:perform_later).with('ci-1')
     expect(Instagram::FetchContactAvatarJob).not_to receive(:perform_later).with('ci-2')
+
+    job.perform('inbox-1')
+  end
+
+  it 'also enqueues contacts that have an avatar but still a placeholder name' do
+    allow(existing_contact).to receive(:name).and_return('shrill-sun-4821')
+
+    expect(Instagram::FetchContactAvatarJob).to receive(:perform_later).with('ci-1')
+    expect(Instagram::FetchContactAvatarJob).to receive(:perform_later).with('ci-2')
 
     job.perform('inbox-1')
   end
