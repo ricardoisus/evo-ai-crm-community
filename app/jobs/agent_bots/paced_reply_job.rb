@@ -39,7 +39,7 @@ class AgentBots::PacedReplyJob < ApplicationJob
         unless sent?(conversation, part_key) # conferido de novo com a trava
           pacing = AgentBots::ReplyPacing.for(conversation)
           pacing.send_typing(conversation)
-          pause(pacing.typing_seconds(parts[index], index))
+          pause(pacing.seconds_before(parts, index))
           return if human_took_over?(conversation.reload, received_at)
 
           AgentBots::MessageCreator.new(agent_bot).create_bot_reply(parts[index], conversation,
