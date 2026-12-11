@@ -44,6 +44,16 @@ RSpec.describe AgentBots::ReplyPacing do
     end
   end
 
+  describe '#seconds_before' do
+    it 'espera ao menos after_media_seconds depois de uma parte com imagem' do
+      parts = ["[imagem: apresentacao]\nA Incon é especializada.", 'Falta pouco! Quanto de estoque?', 'Ok.']
+      expect(pacing.seconds_before(parts, 0)).to eq(pacing.typing_seconds(parts[0], 0))
+      expect(pacing.seconds_before(parts, 1)).to eq(18.0)
+      expect(pacing.seconds_before(parts, 2)).to eq(pacing.typing_seconds(parts[2], 2))
+      expect(described_class.new('after_media_seconds' => 0).seconds_before(parts, 1)).to eq(pacing.typing_seconds(parts[1], 1))
+    end
+  end
+
   it 'desligado por padrão ({})' do
     expect(described_class.new({}).enabled?).to be false
   end

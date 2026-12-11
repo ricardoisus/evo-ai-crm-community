@@ -17,7 +17,10 @@
 #   'first_cap_seconds' => 6,      # teto da primeira parte (a pessoa já esperou o agrupamento e o modelo)
 #   'next_cap_seconds' => 12,      # teto das partes seguintes
 #   'max_parts' => 3,              # partes além disso voltam para a última
-#   'typing_indicator' => true     # sender_action typing_on (Instagram); falha é ignorada
+#   'typing_indicator' => true,    # sender_action typing_on (Instagram); falha é ignorada
+#   'after_media_seconds' => 18    # espera mínima depois de uma parte com [imagem: ...]: a Meta busca a imagem pela URL
+#                                  # e a entrega 10-15 s depois; sem a espera, a parte seguinte chega antes e a imagem
+#                                  # atrasada esconde os botões de resposta rápida (Instagram só os mostra na última)
 # }
 # {} ou enabled=false: comportamento original (mensagem criada na hora, sem quebra).
 class AgentBots::ReplyPacing
@@ -25,8 +28,9 @@ class AgentBots::ReplyPacing
   SENTENCE_END = /[.!?…:)"'»\]]\s*\z|\p{Emoji_Presentation}\s*\z|\p{Extended_Pictographic}\s*\z/
   DEFAULTS = {
     'typing_cpm' => 1500, 'min_seconds' => 2, 'first_cap_seconds' => 6, 'next_cap_seconds' => 12,
-    'max_parts' => 3, 'typing_indicator' => true
+    'max_parts' => 3, 'typing_indicator' => true, 'after_media_seconds' => 18
   }.freeze
+  MEDIA_MARKER = /^\s*\[imagem:/i
 
   attr_reader :config
 
@@ -68,6 +72,14 @@ class AgentBots::ReplyPacing
     cap = (index.zero? ? config['first_cap_seconds'] : config['next_cap_seconds']).to_f
     raw = text.to_s.length * 60.0 / cpm
     raw.clamp([config['min_seconds'].to_f, 0].max, [cap, config['min_seconds'].to_f].max).round(2)
+  end
+
+  # Espera antes da parte `index`: a digitação, ou mais, se a parte anterior levou imagem.
+  def seconds_before(parts, index)
+    typing = typing_seconds(parts[index], index)
+    return typing unless index.positive? && parts[index - 1].to_s.match?(MEDIA_MARKER)
+
+    [typing, config['after_media_seconds'].to_f].max
   end
 
   def typing_indicator?
