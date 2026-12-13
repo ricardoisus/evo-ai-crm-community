@@ -103,10 +103,11 @@ module SocialSelling::Diagnostic
     state(conversation)['started_at'].present?
   end
 
-  def start!(conversation, event)
+  # source: 'comentario' (botão da resposta privada) ou 'story' (resposta ao Story, SocialSelling::StoryTrigger).
+  def start!(conversation, event, source: 'comentario')
     st = state(conversation).merge(
       'event_id' => event.id, 'comment_id' => event.comment_id, 'media_id' => event.media_id, 'ad_id' => event.ad_id,
-      'comment_text' => event.text, 'username' => event.username
+      'comment_text' => event.text, 'username' => event.username, 'source' => source
     )
     st['started_at'] ||= Time.current.iso8601
     write!(conversation, st)
@@ -237,10 +238,15 @@ module SocialSelling::Diagnostic
     segmento = marca == 'Tenho uma marca de semijoias' ? 'Semijoias' : answer_value('outro_segmento', fields['outro_segmento'])
     { segmento: segmento, origem: ORIGIN, form_id: FORM_ID, form_name: FORM_NAME, respostas: answers(fields),
       comentario: { texto: st['comment_text'], publicacao_id: st['media_id'], anuncio_id: st['ad_id'],
-                    comentario_id: st['comment_id'] }.compact }
+                    comentario_id: st['comment_id'], gatilho: st['source'] }.compact }
   end
 
   def origin_line(conversation, username)
+    if state(conversation)['source'] == 'story'
+      return "Origem: Resposta \"#{state(conversation)['comment_text'].to_s.first(60)}\" a um Story/anúncio no Instagram" \
+             "#{" (@#{username})" if username}"
+    end
+
     "Origem: Comentário \"#{state(conversation)['comment_text'].to_s.first(60)}\" no Instagram#{" (@#{username})" if username}"
   end
 

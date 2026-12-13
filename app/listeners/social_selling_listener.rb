@@ -6,6 +6,9 @@ class SocialSellingListener < BaseListener
     message = extract_message_and_account(event)[0]
     return unless message&.incoming?
 
+    # Resposta "venda/vendas" a um Story: entra em modo diagnóstico antes de o agente processar (desligado por padrão).
+    SocialSelling::StoryTrigger.observe(message)
+
     prospect = waiting_prospect(message)
     return unless prospect
 

@@ -39,3 +39,10 @@ O cadastro do diagnóstico exige WhatsApp e respostas canônicas às perguntas d
 ## Correção junto
 Antes desta mudança, todo comentário real que chegava em `entry.changes` ia para `Instagram::TestEventService` e quebrava o job com `NoMethodError`.
 Agora o evento de teste da Meta só é tratado quando traz `sender`/`recipient`.
+
+## Resposta ao Story (13/12/2026, DESLIGADO por padrão)
+`SocialSelling::StoryTrigger`, chamado pelo `SocialSellingListener` antes do agente. Quando a **primeira** mensagem da pessoa responde a um
+Story/anúncio no Story (`content_attributes` com `story_id`/`story_url`) e casa a palavra, a conversa entra em modo diagnóstico igual à do
+comentário (sem resposta privada nem botão: a resposta ao Story já abre a janela de 24 h). Ligar com `config.story_trigger_enabled = true`;
+usa `comment_keywords`, `comment_only_usernames` e `exclude_usernames`. Registro em `social_selling_comment_events` (`story:<id da mensagem>`).
+Detalhes e prompt: `Incon/implementacao/instagram/story-vendas-diagnostico-2026-12-13.md`.
