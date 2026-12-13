@@ -39,6 +39,28 @@ RSpec.describe SocialSelling::Diagnostic do
     stub_request(:post, /evo_processor/).to_return(status: 201, body: '{}')
   end
 
+  describe 'segmento digitado de joias ou semijoias' do
+    let(:fields) do
+      { 'nome' => 'Debora', 'whatsapp' => '41999999999', 'marca' => 'Outro segmento', 'outro_segmento' => 'Outro',
+        'segmento_texto' => 'Jóias e semi jóias', 'posicao' => 'Representante', 'consignacao' => 'Sim, já trabalho',
+        'estoque' => 'Acima de R$100 mil' }
+    end
+
+    it 'trata como marca de semijoias, sem perguntar segmento' do
+      answers = described_class.answers(fields)
+      expect(answers['Você possui uma marca de semijoias ou trabalha em outro segmento?']).to eq('Tenho uma marca de semijoias')
+      expect(answers.keys).not_to include('Qual é o segmento da sua empresa?', 'Qual é o principal segmento da sua empresa?')
+      expect(described_class.missing_fields(fields)).to be_empty
+    end
+
+    it 'mantém outro segmento quando o texto não fala de joias' do
+      other = fields.merge('segmento_texto' => 'Papelaria')
+      answers = described_class.answers(other)
+      expect(answers['Você possui uma marca de semijoias ou trabalha em outro segmento?']).to eq('Trabalho em outro segmento')
+      expect(answers['Qual é o segmento da sua empresa?']).to eq('Papelaria')
+    end
+  end
+
   describe '.parse' do
     it 'tira a marcação do texto e devolve botões (até 20 caracteres) e imagens' do
       out = described_class.parse("Ana, você tem uma marca de semijoias ou trabalha em outro segmento?\n" \
