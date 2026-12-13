@@ -179,7 +179,25 @@ module SocialSelling::Diagnostic
     found&.fetch('valor')
   end
 
+  # Quem digita "joias" ou "semijoias" como segmento (ex.: gerente de loja de revenda, quem compra de fornecedores) é
+  # do segmento de semijoias: o n8n só escolhe o pipeline e a pontuação de semijoias com a resposta de marca de semijoias.
+  # Caso real de 13/12/2026 (Débora e Jailson): foram para o pipeline Consignado como "outro segmento".
+  SEMIJOIAS_TEXT = /joia/
+  SEMIJOIAS_LABEL = 'Marca de semijoias'.freeze
+
+  def semijoias_text?(fields)
+    %w[segmento_texto outro_segmento].any? { |key| normalize(fields[key]).match?(SEMIJOIAS_TEXT) }
+  end
+
+  def canonical(fields)
+    fields = fields.to_h.stringify_keys
+    return fields unless answer_value('marca', fields['marca']) == 'Trabalho em outro segmento' && semijoias_text?(fields)
+
+    fields.merge('marca' => SEMIJOIAS_LABEL).except('outro_segmento', 'segmento_texto')
+  end
+
   def required_fields(fields)
+    fields = canonical(fields)
     required = %w[nome whatsapp marca posicao consignacao]
     segment = answer_value('outro_segmento', fields['outro_segmento'])
     other_brand = answer_value('marca', fields['marca']) == 'Trabalho em outro segmento'
@@ -189,6 +207,7 @@ module SocialSelling::Diagnostic
   end
 
   def missing_fields(fields)
+    fields = canonical(fields)
     required_fields(fields).reject do |key|
       QUESTIONS.key?(key) ? answer_value(key, fields[key]).present? : fields[key].present?
     end
@@ -196,7 +215,7 @@ module SocialSelling::Diagnostic
 
   # Respostas do agente ({ 'marca' => 'Marca de semijoias', ... }) -> { título da pergunta => valor }.
   def answers(fields)
-    fields = fields.to_h.stringify_keys
+    fields = canonical(fields)
     out = {}
     out[NAME_FIELD] = fields['nome'] if fields['nome'].present?
     out[PHONE_FIELD] = fields['whatsapp'] if fields['whatsapp'].present?
@@ -213,7 +232,7 @@ module SocialSelling::Diagnostic
     st = state(conversation)
     return {} if st['started_at'].blank?
 
-    fields = fields.to_h.stringify_keys
+    fields = canonical(fields)
     marca = answer_value('marca', fields['marca'])
     segmento = marca == 'Tenho uma marca de semijoias' ? 'Semijoias' : answer_value('outro_segmento', fields['outro_segmento'])
     { segmento: segmento, origem: ORIGIN, form_id: FORM_ID, form_name: FORM_NAME, respostas: answers(fields),
