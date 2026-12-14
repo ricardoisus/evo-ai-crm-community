@@ -122,6 +122,7 @@ class PipelineTask < ApplicationRecord
   after_create :publish_task_created_event
   after_update :publish_task_updated_event, if: :saved_change_to_status?
   after_update :set_completed_at, if: :saved_change_to_status?
+  after_update :clear_item_follow_up_flag, if: -> { task_type_follow_up? && status_completed? && saved_change_to_status? }
 
   MAX_DEPTH = 2 # 0 = root, 1 = subtask level 1, 2 = subtask level 2 (max 3 levels total)
 
@@ -300,6 +301,15 @@ class PipelineTask < ApplicationRecord
   end
 
   private
+
+  # Follow-up concluído: some a sinalização do negócio e a contagem de horas recomeça de agora.
+  def clear_item_follow_up_flag
+    return if pipeline_item.nil?
+
+    pipeline_item.update_columns(follow_up_flagged_at: nil, follow_up_completed_at: Time.current)
+  rescue StandardError => e
+    Rails.logger.error "[FollowUp] task=#{id} #{e.class}: #{e.message}"
+  end
 
   def prevent_update_if_completed
     if status_was == 1 # completed status
