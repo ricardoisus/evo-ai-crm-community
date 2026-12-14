@@ -43,4 +43,58 @@ RSpec.describe Pipelines::FollowUpFlagJob do
     described_class.perform_now
     expect(item.reload.follow_up_flagged_at).to be_nil
   end
+
+  describe 'follow-up activity' do
+    def stale_item
+      item = new_item(entered_at: 20.hours.ago)
+      item.update_columns(created_at: 20.hours.ago)
+      item
+    end
+
+    it 'creates one pending follow-up task for the owner when the deal is flagged' do
+      item = stale_item
+
+      expect { described_class.perform_now }.to change { item.tasks.task_type_follow_up.count }.by(1)
+      task = item.tasks.task_type_follow_up.last
+      expect(task).to have_attributes(status: 'pending', assigned_to_id: user.id, title: Pipelines::CreateFollowUpActivity::TITLE)
+      expect(task.metadata).to include('source' => 'follow_up_flag', 'stage_id' => stage.id)
+
+      expect { described_class.perform_now }.not_to(change { item.tasks.count })
+    end
+
+    it 'does not flag nor create tasks in stages with follow-up turned off' do
+      stage.update!(follow_up_enabled: false)
+      item = stale_item
+      item.update_columns(follow_up_flagged_at: 1.hour.ago)
+
+      expect { described_class.perform_now }.not_to(change { item.tasks.count })
+      expect(item.reload.follow_up_flagged_at).to be_nil
+    end
+
+    it 'completing the follow-up task clears the flag and restarts the clock' do
+      item = stale_item
+      described_class.perform_now
+      expect(item.reload.follow_up_flagged_at).to be_present
+
+      item.tasks.task_type_follow_up.last.mark_as_completed(user)
+      item.reload
+      expect(item.follow_up_flagged_at).to be_nil
+      expect(item.follow_up_completed_at).to be_present
+
+      described_class.perform_now
+      expect(item.reload.follow_up_flagged_at).to be_nil
+
+      item.update_columns(follow_up_completed_at: 19.hours.ago)
+      expect { described_class.perform_now }.to change { item.tasks.task_type_follow_up.count }.by(1)
+      expect(item.reload.follow_up_flagged_at).to be_present
+    end
+
+    it 'does not clear the flag when a non follow-up task is completed' do
+      item = stale_item
+      described_class.perform_now
+      call = item.tasks.create!(title: 'Ligar', task_type: :call, created_by: user)
+      call.mark_as_completed(user)
+      expect(item.reload.follow_up_flagged_at).to be_present
+    end
+  end
 end

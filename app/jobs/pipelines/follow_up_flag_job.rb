@@ -14,13 +14,15 @@ class Pipelines::FollowUpFlagJob < ApplicationJob
   def process(pipeline)
     threshold = pipeline.follow_up_hours.hours.ago
     items = PipelineItem.where(pipeline_id: pipeline.id, deal_status: 'open', completed_at: nil)
+    off_stage_ids = pipeline.pipeline_stages.where(follow_up_enabled: false).pluck(:id)
     last_by_item = last_message_by_item(items)
 
-    items.find_each(batch_size: 200) do |item|
-      last = [last_by_item[item.id], item.entered_at, item.created_at].compact.max
-      stale = last < threshold
+    items.includes(:pipeline_stage).find_each(batch_size: 200) do |item|
+      # Etapas com o follow-up desligado nunca sinalizam (e perdem a sinalização que já tinham).
+      stale = off_stage_ids.exclude?(item.pipeline_stage_id) &&
+              [last_by_item[item.id], item.entered_at, item.created_at, item.follow_up_completed_at].compact.max < threshold
       if stale && item.follow_up_flagged_at.nil?
-        item.update_columns(follow_up_flagged_at: Time.current)
+        flag(item)
       elsif !stale && item.follow_up_flagged_at.present?
         item.update_columns(follow_up_flagged_at: nil)
       end
@@ -29,6 +31,13 @@ class Pipelines::FollowUpFlagJob < ApplicationJob
     # Negócios fechados não precisam de follow-up.
     PipelineItem.where(pipeline_id: pipeline.id).where.not(deal_status: 'open')
                 .where.not(follow_up_flagged_at: nil).update_all(follow_up_flagged_at: nil)
+  end
+
+  def flag(item)
+    item.update_columns(follow_up_flagged_at: Time.current)
+    Pipelines::CreateFollowUpActivity.call(item)
+  rescue StandardError => e
+    Rails.logger.error "[FollowUpFlag] item=#{item.id} #{e.class}: #{e.message}"
   end
 
   def last_message_by_item(items)

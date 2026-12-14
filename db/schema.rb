@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_11_230000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_14_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1294,6 +1294,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_11_230000) do
     t.text "lost_reason"
     t.uuid "closed_by_id"
     t.datetime "follow_up_flagged_at", precision: nil
+    t.datetime "follow_up_completed_at"
     t.index ["company_id"], name: "index_pipeline_items_on_company_id"
     t.index ["contact_id", "pipeline_id"], name: "index_pipeline_items_on_contact_and_pipeline"
     t.index ["contact_id"], name: "index_pipeline_items_on_contact_id"
@@ -1333,6 +1334,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_11_230000) do
     t.datetime "updated_at", precision: nil, null: false
     t.jsonb "custom_fields", default: {}, null: false
     t.jsonb "default_activities", default: [], null: false
+    t.boolean "follow_up_enabled", default: true, null: false
     t.index ["custom_fields"], name: "index_pipeline_stages_on_custom_fields", using: :gin
     t.index ["pipeline_id", "position"], name: "index_pipeline_stages_on_pipeline_id_and_position", unique: true
     t.index ["pipeline_id"], name: "index_pipeline_stages_on_pipeline_id"
