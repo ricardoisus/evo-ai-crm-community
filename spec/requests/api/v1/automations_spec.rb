@@ -213,4 +213,36 @@ RSpec.describe 'Automations settings API', type: :request do
       expect(response).to have_http_status(:forbidden)
     end
   end
+
+  describe 'ai takeover' do
+    let(:settings) do
+      { reminders: [{ after_seconds: 120, text: 'Oi! {pergunta}' }],
+        ai_takeover: { closing_text: 'Obrigado', instructions: '', quiet_start: '22', quiet_end: 7, since: '2020-01-01T00:00:00Z' } }
+    end
+
+    it 'is saved and returned, with since set by the server' do
+      post '/api/v1/automations', params: valid_params.merge(settings: settings), as: :json
+      expect(response).to have_http_status(:created)
+      saved = data.dig('settings', 'ai_takeover')
+      expect(saved).to include('closing_text' => 'Obrigado', 'quiet_start' => 22, 'quiet_end' => 7)
+      expect(saved).not_to have_key('instructions')
+      expect(Time.iso8601(saved['since'])).to be_within(1.minute).of(Time.current)
+    end
+
+    it 'keeps since on edit and gives the copy its own' do
+      automation = travel_to(3.days.ago) do
+        make(settings: { 'reminders' => [{ 'after_seconds' => 120, 'text' => 'Oi' }], 'ai_takeover' => { 'closing_text' => 'x' } })
+      end
+      since = automation.ai_takeover['since']
+      patch "/api/v1/automations/#{automation.id}", params: { settings: settings, lock_version: automation.lock_version }, as: :json
+      expect(data.dig('settings', 'ai_takeover', 'since')).to eq(since)
+      post "/api/v1/automations/#{automation.id}/duplicate", as: :json
+      expect(data.dig('settings', 'ai_takeover', 'since')).not_to eq(since)
+    end
+
+    it 'is refused without a closing text' do
+      post '/api/v1/automations', params: valid_params.merge(settings: settings.merge(ai_takeover: { closing_text: '' })), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+  end
 end

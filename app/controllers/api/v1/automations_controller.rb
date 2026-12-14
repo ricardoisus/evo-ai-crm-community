@@ -171,7 +171,16 @@ class Api::V1::AutomationsController < Api::V1::BaseController
     raw['invalid_max'] = raw['invalid_max'].to_i if raw['invalid_max'].present?
     raw['human_keywords'] = Array(raw['human_keywords']).map(&:to_s) if raw.key?('human_keywords')
     %w[new_click_restarts idle_expiry].each { |k| raw[k] = ActiveModel::Type::Boolean.new.cast(raw[k]) == true if raw.key?(k) }
+    raw['ai_takeover'] = ai_takeover_param(raw['ai_takeover']) if raw['ai_takeover'].respond_to?(:to_h)
     raw.reject { |_k, v| v.nil? || v == '' || v == [] }
+  end
+
+  # `since` is the server's (Automation#stamp_ai_takeover); hours arrive as text from the form.
+  def ai_takeover_param(value)
+    cfg = value.to_h.except('since').reject { |_k, v| v.nil? || v == '' }
+    %w[quiet_start quiet_end].each { |k| cfg[k] = cfg[k].to_i if cfg[k].to_s.match?(/\A\d{1,2}\z/) }
+    # An all-blank block must reach the validation instead of silently switching the takeover off.
+    value.to_h.any? ? cfg.presence || { 'closing_text' => '' } : nil
   end
 
   def valid_inbox?(id)
