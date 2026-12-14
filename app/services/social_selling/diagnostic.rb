@@ -292,7 +292,7 @@ module SocialSelling::Diagnostic
       text = SocialSellingSetting.find_by(inbox_id: conversation.inbox_id)&.[](:diagnostic_reminder_text).presence ||
              SocialSellingSetting::DEFAULTS['diagnostic_reminder_text']
       write!(conversation, st.merge('reminded_at' => now.iso8601))
-      conversation.messages.create!(inbox_id: conversation.inbox_id, message_type: :outgoing, content: text,
+      conversation.messages.create!(inbox_id: conversation.inbox_id, message_type: :outgoing, content: SocialSelling::PlainText.clean(text),
                                     content_attributes: { 'social_diagnostico_lembrete' => true })
       :enviado
     end

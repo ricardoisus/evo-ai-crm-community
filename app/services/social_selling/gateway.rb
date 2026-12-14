@@ -119,7 +119,7 @@ class SocialSelling::Gateway
 
   # {status: enviado|nao_enviado|incerto, thread_id?, motivo?}. Repetir a mesma chave nunca reenvia.
   def send_message(username:, text:, idempotency_key:)
-    request(:post, '/messages', body: { username: username, text: text, idempotency_key: idempotency_key.to_s },
+    request(:post, '/messages', body: { username: username, text: SocialSelling::PlainText.clean(text), idempotency_key: idempotency_key.to_s },
                                 read_timeout: MESSAGE_TIMEOUT)
   end
 
