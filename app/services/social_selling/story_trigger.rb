@@ -14,6 +14,9 @@
 # SocialSellingCommentEvent (comment_id "story:<id da mensagem>") como idempotência e bloqueio de nova abordagem.
 class SocialSelling::StoryTrigger
   ID_PREFIX = 'story:'.freeze
+  # Só resposta curta ("Vendas", "quero vendas"). Frase longa que cita a palavra ("preciso aumentar minhas vendas, quero fazer
+  # esse movimento com vocês") é conversa de verdade: segue com o agente normal, sem reiniciar a sequência (Ricardo, 14/12/2026).
+  MAX_WORDS = 3
 
   def self.observe(message)
     new(message).perform
@@ -92,10 +95,16 @@ class SocialSelling::StoryTrigger
   def eligible?
     return false unless @message&.incoming? && !@message.private? && inbox&.channel_type == 'Channel::Instagram'
     return false unless setting && setting[:story_trigger_enabled] == true && conversation && contact
-    return false unless story_reply? && SocialSelling::CommentTrigger.match?(@message.content, setting[:comment_keywords])
+    return false unless story_reply? && short_keyword_reply?
     return false if igsid.blank? || reserved_inbox? || !allowed_username?
 
     restartable?
+  end
+
+  def short_keyword_reply?
+    text = @message.content.to_s
+    SocialSelling::CommentTrigger.match?(text, setting[:comment_keywords]) &&
+      SocialSelling::CommentTrigger.normalize(text).scan(/[[:alnum:]]+/).size <= MAX_WORDS
   end
 
   def reserved_inbox?
