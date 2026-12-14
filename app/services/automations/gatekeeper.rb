@@ -49,6 +49,12 @@ module Automations
         note_inbound(session) if message.incoming?
         LeadSignals.record(session, message) if message.incoming? && selection.blank?
 
+        if session.automation.ai_session?(session)
+          return hand_to_ai(session) if message.incoming? && ai_takes?(session, selection)
+          # A repeated or old tap before the AI: the reminders take care of it.
+          return if selection && !valid_tap?(session, selection)
+        end
+
         if selection && valid_tap?(session, selection)
           apply_tap(session, selection)
         elsif message.incoming? && human_request?(session, message)
@@ -65,7 +71,29 @@ module Automations
       # Activity from the lead: base of the reminders and, with idle_expiry, of the session expiry.
       def note_inbound(session)
         attrs = { last_inbound_at: Time.current }
-        attrs[:expires_at] = Time.current + session.automation.expiry_seconds if session.automation.idle_expiry?
+        if session.automation.ai_session?(session)
+          attrs[:expires_at] = Time.current + Automation::AI_EXPIRY
+          attrs[:reminders_sent] = 0
+        elsif session.automation.idle_expiry?
+          attrs[:expires_at] = Time.current + session.automation.expiry_seconds
+        end
+        session.update!(attrs)
+      end
+
+      # --- AI takeover ----------------------------------------------------------
+
+      # Once the AI took over, everything the person sends is for it. Before that, a tap stays on the
+      # Typebot path and anything else hands over, as long as the buttons already went out.
+      def ai_takes?(session, selection)
+        return true if session.ai_since
+
+        selection.blank? && session.typebot_session_id.present?
+      end
+
+      # An 'inflight' session is left as is: whoever is sending notices the new message and schedules the turn.
+      def hand_to_ai(session)
+        attrs = { ai_since: session.ai_since || Time.current, typed_at: nil, notice: nil }
+        attrs[:state] = 'pending' if session.state.in?(%w[waiting pending])
         session.update!(attrs)
       end
 
@@ -144,27 +172,15 @@ module Automations
       end
 
       def human_takeover?(session, message)
-        return false unless message.outgoing?
-        return false if automation_message?(message)
-        return false if greeting_message?(message, session.conversation)
-
-        true
+        Authorship.team?(message, session.conversation)
       end
 
       def automation_message?(message)
-        message.content_attributes['automation'] == true ||
-          message.content_attributes['cra_qualification'] == true ||
-          message.content_attributes['vetorial_agent'] == true ||
-          message.sender_type == 'AgentBot'
+        Authorship.automation?(message)
       end
 
       def greeting_message?(message, conversation)
-        return false if message.content.blank?
-
-        channel = conversation.inbox.channel
-        hashes = Array(channel.provider_config['automation_greeting_hashes']).presence ||
-                 Array(channel.provider_config['cra_qualification_greeting_hashes'])
-        hashes.include?(Digest::SHA256.hexdigest(message.content))
+        Authorship.greeting?(message, conversation)
       end
 
       def valid_tap?(session, selection)
@@ -211,13 +227,14 @@ module Automations
         automation = best_automation(conversation, message)
         return unless automation
 
+        lifetime = automation.ai_takeover ? Automation::AI_EXPIRY : automation.expiry_seconds
         AutomationSession.create!(
           conversation: conversation,
           automation: automation,
           entry_message: message,
           state: 'pending',
           token: SecureRandom.hex(12),
-          expires_at: Time.current + automation.expiry_seconds,
+          expires_at: Time.current + lifetime,
           last_inbound_at: Time.current,
           answers: []
         )

@@ -26,6 +26,18 @@ module Automations
   class Delivery
     INFLIGHT_TIMEOUT = 2.minutes
 
+    # Right after the ingress commits: the AI waits a few seconds for the rest of the messages; the rest is
+    # delivered at once.
+    def self.after_ingress(session)
+      return unless session.state == 'pending'
+
+      if session.ai_since && session.automation.ai_session?(session)
+        Automations::AiTurnJob.set(wait: Automations::Ai::Turn::QUIET).perform_later(session.id)
+      else
+        new(session).call
+      end
+    end
+
     def initialize(session)
       @session = session
       @conversation = session.conversation
@@ -58,6 +70,7 @@ module Automations
       return expire_or_nil if expired_or_timed_out?
       return handle_inflight if @session.state == 'inflight'
       return retry_actions if @session.state == 'move'
+      return claim_ai_turn if @session.state == 'pending' && @session.ai_since
       return claim_reminder if @session.state == 'waiting'
       return unless @session.state == 'pending'
       return claim_notice if @session.notice.present?
@@ -68,6 +81,8 @@ module Automations
     # --- Reminders and notices (Automation#settings) -------------------------
 
     def claim_reminder
+      return claim_ai_reminder if @automation.ai_session?(@session)
+
       reminder = due_reminder
       return unless reminder
 
@@ -82,6 +97,39 @@ module Automations
 
       base = @session.last_inbound_at || @session.created_at
       text if Time.current >= base + after.seconds
+    end
+
+    # --- AI takeover ---------------------------------------------------------
+
+    # The turn runs in its own job; the sweep only recovers one that got lost.
+    def claim_ai_turn
+      return handoff(:ai_disabled) && nil unless @automation.ai_session?(@session)
+
+      Automations::AiTurnJob.perform_later(@session.id)
+      nil
+    end
+
+    def claim_ai_reminder
+      index = @session.reminders_sent
+      return unless ai_reminder_due?(index)
+
+      if !@conversation.open? || @conversation.assignee_id || Authorship.team_wrote_since?(@conversation, @session.created_at)
+        @session.update!(state: 'human')
+        return
+      end
+
+      @session.update!(state: 'inflight')
+      { action: :ai_reminder, index: index, inbound: @session.reload.last_inbound_at }
+    end
+
+    def ai_reminder_due?(index)
+      reminders = @automation.reminders
+      return false if @session.ai_facts['farewell_sent'] && reminders.size > 1 && index >= reminders.size - 1
+
+      cfg = @automation.ai_takeover
+      Automations::Schedule.due?(index: index, reminders: reminders, base: @session.last_inbound_at || @session.created_at,
+                                 last_reminder_at: @session.last_reminder_at, now: Time.current,
+                                 quiet: { 'start' => cfg['quiet_start'], 'end' => cfg['quiet_end'] })
     end
 
     def claim_notice
@@ -142,6 +190,7 @@ module Automations
       case claim[:action]
       when :reminder then send_prompt_again(claim[:text], reminder: true)
       when :notice then deliver_notice(claim[:notice])
+      when :ai_reminder then Automations::Ai::Reminder.new(@session).deliver(**claim.slice(:index, :inbound))
       else deliver_step(claim[:step])
       end
     rescue Automations::UnsupportedChannel => e
@@ -201,9 +250,21 @@ module Automations
         # the error message. The reminders must keep re-asking the original question, never quote the error.
         repeated = repeated_input?(input_id) && @session.prompt.present?
         question = @session.prompt if repeated
-        @session.update!(state: 'waiting', options: [], input_kind: 'text', prompt: question, input_id: input_id,
+        @session.update!(state: after_question_state, options: [], input_kind: 'text', prompt: question, input_id: input_id,
                          reminder_question: reminder_question_for(step, repeated), typed_at: nil)
       end
+      schedule_ai_turn
+    end
+
+    # The person may write while the buttons are still being sent: the AI answers right after them.
+    def after_question_state
+      @session.ai_since ? 'pending' : 'waiting'
+    end
+
+    def schedule_ai_turn
+      return unless @session.reload.state == 'pending' && @session.ai_since
+
+      Automations::AiTurnJob.set(wait: Automations::Ai::Turn::QUIET).perform_later(@session.id)
     end
 
     # The question as it reads inside a reminder. A retry (same input, error balloon) keeps the one already stored.
@@ -297,7 +358,7 @@ module Automations
 
       persist do
         @session.update!(
-          state: 'waiting',
+          state: after_question_state,
           provider_id: id,
           options: options_with_ids,
           input_kind: 'choice',
@@ -306,6 +367,7 @@ module Automations
           typed_at: nil
         )
       end
+      schedule_ai_turn
       # nil id: state stays 'inflight' (ambiguous send, not repeated)
     end
 
@@ -346,7 +408,9 @@ module Automations
     # --- Inflight timeout (copy of CRA pattern) ------------------------------
 
     def handle_inflight
-      handoff(:inflight_timeout) if @session.updated_at < INFLIGHT_TIMEOUT.ago
+      return unless @session.updated_at < INFLIGHT_TIMEOUT.ago
+
+      handoff(:inflight_timeout)
       # else: still within the 2-minute window, do nothing (don't resend)
       nil
     end
