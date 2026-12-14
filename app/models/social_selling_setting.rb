@@ -39,6 +39,9 @@ class SocialSellingSetting < ApplicationRecord
     # Comentário "venda/vendas" -> resposta privada com botão -> diagnóstico pelo Direct (SocialSelling::CommentTrigger,
     # aprovado por Ricardo em 10/12/2026). DESLIGADO por padrão.
     'comment_trigger_enabled' => false,
+    # Resposta "venda/vendas" a um Story/anúncio no Story -> mesmo diagnóstico (SocialSelling::StoryTrigger). DESLIGADO por padrão.
+    # Usa as mesmas palavras (comment_keywords) e a mesma lista de teste (comment_only_usernames) do comentário.
+    'story_trigger_enabled' => false,
     # Lista de permissão para testar o gatilho: com contas aqui, só os comentários delas são respondidos. Vazia = todos.
     'comment_only_usernames' => [],
     'comment_keywords' => %w[venda vendas],
@@ -65,7 +68,7 @@ class SocialSellingSetting < ApplicationRecord
                 pipeline_id stage_ids notify_user_ids follower_sync_enabled follower_sync_minutes
                 follower_full_read_hours exclude_usernames browser_openings_per_day remote_login_url
                 direct_sync_enabled direct_sync_hours history_import_enabled lead_test_usernames
-                comment_trigger_enabled comment_only_usernames comment_keywords comment_public_reply_enabled comment_public_replies
+                comment_trigger_enabled story_trigger_enabled comment_only_usernames comment_keywords comment_public_reply_enabled comment_public_replies
                 comment_private_reply comment_button_title diagnostic_reminder_hours diagnostic_reminder_text].freeze
   COUNTER_KEYS = %w[day openings followups browser_openings browser_followups consecutive_errors].freeze
 
@@ -237,6 +240,7 @@ class SocialSellingSetting < ApplicationRecord
   end
 
   def validate_comment_config(c)
+    errors.add(:config, 'gatilho do Story inválido') unless [true, false].include?(c['story_trigger_enabled'])
     keywords = c['comment_keywords']
     errors.add(:config, 'palavras do comentário inválidas') unless keywords.is_a?(Array) && keywords.size.between?(1, 20) &&
                                                                   keywords.all? { |k| k.to_s.strip.length.between?(2, 40) }
