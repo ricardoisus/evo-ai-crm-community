@@ -5,7 +5,10 @@ class Automation < ApplicationRecord
   TRIGGER_KINDS = %w[ad first_message keyword].freeze
   ACTION_TYPES = %w[move_to_stage add_labels cra_qualified handoff_human handoff_ai webhook].freeze
   SETTING_KEYS = %w[reminders invalid_reply_text invalid_max human_keywords human_reply_text new_click_restarts
-                    idle_expiry abandon_webhook].freeze
+                    idle_expiry abandon_webhook ai_takeover].freeze
+  AI_KEYS = %w[closing_text instructions model quiet_start quiet_end since].freeze
+  AI_QUIET = { 'quiet_start' => 21, 'quiet_end' => 8 }.freeze
+  AI_EXPIRY = 7.days
   REMINDERS_MAX = 5
   TEXT_MAX = 1024
   DESCRIPTION_MAX = 72
@@ -17,6 +20,7 @@ class Automation < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validate :trigger_kind_valid
   validate :settings_valid
+  before_validation :stamp_ai_takeover
 
   # --- Flow settings (all optional; empty keeps the original behaviour) ----
 
@@ -59,6 +63,19 @@ class Automation < ApplicationRecord
       'signals_limit' => cfg['signals_limit'].present? ? cfg['signals_limit'].to_i : 3 }
   end
 
+  # AI takeover of the reminders and of typed or recorded answers:
+  # { closing_text, instructions, model, quiet_start, quiet_end, since } or nil.
+  def ai_takeover
+    cfg = setting('ai_takeover')
+    AI_QUIET.merge(cfg.compact) if cfg.is_a?(Hash) && cfg.present?
+  end
+
+  # Only sessions opened after the takeover was switched on: older conversations receive nothing.
+  def ai_session?(session)
+    since = ai_takeover&.dig('since')
+    since.present? && session.created_at >= Time.iso8601(since)
+  end
+
   def idle_expiry?
     setting('idle_expiry') == true
   end
@@ -99,6 +116,15 @@ class Automation < ApplicationRecord
   end
 
   private
+
+  # `since` belongs to the server: kept while the takeover stays on, renewed when it is switched on again.
+  def stamp_ai_takeover
+    cfg = settings.is_a?(Hash) ? settings['ai_takeover'] : nil
+    return unless cfg.is_a?(Hash) && cfg.present?
+
+    previous = settings_was.is_a?(Hash) ? settings_was.dig('ai_takeover', 'since') : nil
+    self.settings = settings.merge('ai_takeover' => cfg.merge('since' => previous || Time.current.utc.iso8601))
+  end
 
   def change_status!(status, now)
     self.status = status
@@ -160,7 +186,26 @@ class Automation < ApplicationRecord
     end
     errors.add(:settings, 'invalid_max: 1 to 10') if settings['invalid_max'].present? && !settings['invalid_max'].to_i.between?(1, 10)
     validate_abandon_webhook
+    validate_ai_takeover
     errors.add(:settings, 'human_keywords must be a list') if settings.key?('human_keywords') && !settings['human_keywords'].is_a?(Array)
+  end
+
+  def validate_ai_takeover # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+    cfg = settings['ai_takeover']
+    return if cfg.blank?
+    return errors.add(:settings, 'ai_takeover must be a hash') unless cfg.is_a?(Hash)
+
+    unknown = cfg.keys - AI_KEYS
+    errors.add(:settings, "ai_takeover: unknown keys: #{unknown.join(', ')}") if unknown.any?
+    errors.add(:settings, 'ai_takeover needs the reminders') if Array(settings['reminders']).empty?
+    errors.add(:settings, 'ai_takeover needs a closing text') if cfg['closing_text'].to_s.strip.blank?
+    errors.add(:settings, "ai_takeover: closing_text max #{TEXT_MAX}") if cfg['closing_text'].to_s.length > TEXT_MAX
+    errors.add(:settings, 'ai_takeover: instructions max 2000') if cfg['instructions'].to_s.length > 2000
+    errors.add(:settings, 'ai_takeover: model max 100') if cfg['model'].to_s.length > 100
+    AI_QUIET.each_key do |key|
+      errors.add(:settings, "ai_takeover: #{key} 0 to 23") unless cfg[key].nil? || (cfg[key].is_a?(Integer) && cfg[key].between?(0, 23))
+    end
+    errors.add(:settings, 'ai_takeover only works on WhatsApp') unless inbox&.channel_type == 'Channel::Whatsapp'
   end
 
   def validate_abandon_webhook
