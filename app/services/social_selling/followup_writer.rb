@@ -22,7 +22,8 @@ class SocialSelling::FollowupWriter
     pode. Nunca escreva @ de perfis. Siga a DIREÇÃO do número indicada (é guia de conteúdo, não texto para copiar).
     Formato: 2 ou 3 parágrafos curtos separados por linha em branco (\\n\\n); no máximo UMA pergunta, no fim (o
     follow-up 3 pode terminar sem pergunta, pedindo o WhatsApp com DDD); sem preço, reunião, horário, áudio, lista ou
-    link; no máximo 1 emoji; nunca as palavras gancho, dossiê ou triagem.
+    link; no máximo 1 emoji; nunca as palavras gancho, dossiê ou triagem. Nunca use travessão (o traço longo ou o
+    traço médio): escreva com vírgula, ponto ou duas frases curtas.
   TXT
 
   def initialize(setting)
@@ -83,6 +84,7 @@ class SocialSelling::FollowupWriter
 
   def clean(text)
     t = text.to_s.strip.delete_prefix('"').delete_suffix('"').gsub('\\n', "\n").delete("\r")
-    t.gsub(/(?<=[.!?])[ \t]*\n(?!\n)/, "\n\n").gsub(/\n{3,}/, "\n\n")
+    t = t.gsub(/(?<=[.!?])[ \t]*\n(?!\n)/, "\n\n").gsub(/\n{3,}/, "\n\n")
+    SocialSelling::PlainText.clean(t)
   end
 end

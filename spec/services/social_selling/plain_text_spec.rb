@@ -30,4 +30,23 @@ RSpec.describe SocialSelling::PlainText do
       expect(described_class.applies?(nil)).to be(false)
     end
   end
+
+  # 14/12/2026: follow-ups do navegador saíam com travessão ("Retomando por aqui — a Incon...") porque o texto do modelo
+  # ia direto ao gateway. O filtro agora vale no FollowupWriter e no último passo do Gateway.
+  describe 'follow-up e gateway' do
+    it 'o FollowupWriter entrega o texto sem travessão' do
+      writer = SocialSelling::FollowupWriter.new(nil)
+      expect(writer.send(:clean, "Retomando por aqui — a Incon ajuda marcas.\n\nVocês já trabalham com revendedoras?"))
+        .to eq("Retomando por aqui, a Incon ajuda marcas.\n\nVocês já trabalham com revendedoras?")
+    end
+
+    it 'o Gateway limpa o texto antes de enviar' do
+      gateway = SocialSelling::Gateway.allocate
+      expect(gateway).to receive(:request) do |_verb, _path, body:, **|
+        expect(body[:text]).to eq('Oi, tudo bem?')
+        { 'status' => 'enviado' }
+      end
+      gateway.send_message(username: 'x', text: 'Oi — tudo bem?', idempotency_key: 'k')
+    end
+  end
 end

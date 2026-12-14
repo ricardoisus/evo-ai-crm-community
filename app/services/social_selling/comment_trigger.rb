@@ -208,7 +208,7 @@ class SocialSelling::CommentTrigger
 
   def private_reply_text(event)
     name = self.class.first_name(profile_name(event.igsid))
-    setting[:comment_private_reply].to_s.gsub('{nome}', name ? ", #{name}" : '')
+    SocialSelling::PlainText.clean(setting[:comment_private_reply].to_s.gsub('{nome}', name ? ", #{name}" : ''))
   end
 
   def send_private_reply(event)
