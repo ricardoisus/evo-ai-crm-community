@@ -106,6 +106,16 @@ RSpec.describe SocialSelling::StoryTrigger do
       expect(SocialSelling::Diagnostic.active?(conversation.reload)).to be false
     end
 
+    it 'ignora frase longa que só cita "vendas" (conversa de verdade)' do
+      frase = 'Eu tô procurando, quero fazer esse movimento com vocês porque preciso aumentar minhas vendas'
+      expect(described_class.observe(incoming(frase))).to be_nil
+      expect(SocialSelling::Diagnostic.active?(conversation.reload)).to be false
+    end
+
+    it 'aceita resposta curta com a palavra' do
+      expect(described_class.observe(incoming('Quero vendas!!'))).to be_a(SocialSellingCommentEvent)
+    end
+
     it 'ignora Story sem a palavra-chave' do
       expect(described_class.observe(incoming('Lindo!'))).to be_nil
       expect(described_class.observe(incoming('vendedora'))).to be_nil
