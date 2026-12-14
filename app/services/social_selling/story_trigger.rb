@@ -6,6 +6,10 @@
 # no SyncDispatcher, antes do AgentBotListener), e o fluxo segue igual ao do comentário (botões, imagens, lembrete,
 # lead com origem Form2026_021). DESLIGADO por padrão: social_selling_settings.config.story_trigger_enabled.
 #
+# Decisão de Ricardo (14/12/2026): comentar/responder "vendas" reinicia a sequência mesmo para quem já tinha conversa ou
+# triagem. Só não reinicia o que a automação não conseguiria atender: diagnóstico em andamento (menos de 24 h), lead já
+# cadastrado (a IA é desligada e o enviar_lead recusa um segundo cadastro) e conversa com a IA desativada (a equipe assumiu).
+#
 # Reaproveita do comentário: palavras (comment_keywords), lista de teste (comment_only_usernames), contas excluídas e o
 # SocialSellingCommentEvent (comment_id "story:<id da mensagem>") como idempotência e bloqueio de nova abordagem.
 class SocialSelling::StoryTrigger
@@ -23,19 +27,16 @@ class SocialSelling::StoryTrigger
   def perform
     return unless eligible?
 
-    event = SocialSellingCommentEvent.create_or_find_by!(inbox_id: inbox.id, comment_id: "#{ID_PREFIX}#{@message.id}") do |e|
-      e.igsid = igsid
-      e.username = username.presence
-      e.media_id = story_ref
-      e.text = @message.content.to_s.first(2200)
-      e.status = 'iniciado'
-      e.reason = 'resposta_ao_story'
-      e.commented_at = @message.created_at
-      e.started_at = Time.current
-      e.conversation_id = conversation.id
+    conversation.with_lock do
+      # Evento e diagnóstico na mesma transação: falha na segunda gravação desfaz a primeira, e o reprocesso da mesma
+      # mensagem repete tudo (um evento "iniciado" sem diagnóstico bloquearia o convite do comentário).
+      event = SocialSellingCommentEvent.find_by(inbox_id: inbox.id, comment_id: event_key)
+      return event if event && SocialSelling::Diagnostic.active?(conversation.reload)
+
+      event ||= SocialSellingCommentEvent.create!(event_attributes)
+      SocialSelling::Diagnostic.start!(conversation, event, source: 'story', restart: true, story_url: story_url)
+      event
     end
-    SocialSelling::Diagnostic.start!(conversation, event, source: 'story') if event.previously_new_record?
-    event
   end
 
   private
@@ -69,20 +70,32 @@ class SocialSelling::StoryTrigger
     attrs.key?('story_id') || attrs['story_url'].present?
   end
 
-  def story_ref
-    attrs = @message.content_attributes.to_h
-    attrs['story_id'].presence || attrs['story_url'].presence
+  # Só identificador entra em media_id (vira publicacao_id no lead); a URL da mídia vai à parte, em story_url.
+  def story_id
+    @message.content_attributes.to_h['story_id'].presence&.to_s
+  end
+
+  def story_url
+    @message.content_attributes.to_h['story_url'].presence
+  end
+
+  def event_key
+    "#{ID_PREFIX}#{@message.id}"
+  end
+
+  def event_attributes
+    { inbox_id: inbox.id, comment_id: event_key, igsid: igsid, username: username.presence, media_id: story_id,
+      text: @message.content.to_s.first(2200), status: 'iniciado', reason: 'resposta_ao_story',
+      commented_at: @message.created_at, started_at: Time.current, conversation_id: conversation.id }
   end
 
   def eligible?
     return false unless @message&.incoming? && !@message.private? && inbox&.channel_type == 'Channel::Instagram'
     return false unless setting && setting[:story_trigger_enabled] == true && conversation && contact
     return false unless story_reply? && SocialSelling::CommentTrigger.match?(@message.content, setting[:comment_keywords])
-    return false if igsid.blank? || SocialSelling::Diagnostic.active?(conversation)
-    return false if reserved_inbox?
-    return false unless allowed_username?
+    return false if igsid.blank? || reserved_inbox? || !allowed_username?
 
-    first_contact?
+    restartable?
   end
 
   def reserved_inbox?
@@ -96,19 +109,21 @@ class SocialSelling::StoryTrigger
     only.empty? || (username.present? && only.include?(username))
   end
 
-  # Só a primeira conversa da pessoa com a conta: quem já foi abordado, já respondeu, já foi convidado pelo comentário
-  # ou já virou lead segue o fluxo normal (a conta de teste da lista passa, como no comentário).
-  def first_contact?
-    return true if setting.comment_only_usernames.include?(username)
+  # Quem já conversou, foi abordado ou fez triagem antes pode recomeçar. Fica de fora só o que a automação não atende.
+  def restartable?
+    return true if setting.comment_only_usernames.include?(username) # conta de teste: sempre
 
-    return false if conversation.messages.where(private: false).where.not(id: @message.id).exists?
-    return false if SocialSellingCommentEvent.where(inbox_id: inbox.id, igsid: igsid, status: SocialSellingCommentEvent::REPLIED).exists?
-
-    other = inbox.conversations.where(contact_id: contact.id).where.not(id: conversation.id)
-    return false if other.where("additional_attributes->'social_lead'->>'status' <> ''").exists?
-    return false if Message.where(conversation_id: other.select(:id), private: false, message_type: %i[incoming outgoing]).exists?
+    return false if SocialSelling::LeadHandoff.state(conversation)['status'].present? # lead cadastrado (IA desligada)
+    return false if conversation.label_list.include?('ia-desativada') # a equipe assumiu
+    return false if in_progress?
 
     prospect = username.present? && SocialSellingProspect.find_by(inbox_id: inbox.id, username: username)
-    !(prospect && (prospect.status == 'ganho' || prospect.approached_at?))
+    prospect.blank? || prospect.status != 'ganho'
+  end
+
+  # Diagnóstico em andamento (começou há menos de 24 h): outro "Vendas" no meio da sequência não zera as respostas.
+  def in_progress?
+    started = SocialSelling::Diagnostic.state(conversation)['started_at']
+    started.present? && Time.zone.parse(started.to_s) > 24.hours.ago
   end
 end
