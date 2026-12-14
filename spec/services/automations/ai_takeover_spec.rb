@@ -154,6 +154,39 @@ RSpec.describe 'Automation AI takeover' do # rubocop:disable RSpec/DescribeClass
       expect(session.reload.ai_facts).to include('situacao' => 'militar_inativo')
     end
 
+    it 'closes instead of asking again what was written before the buttons' do
+      id = SecureRandom.hex
+      session = observe(incoming('Olá', source_id: id, content_attributes: {
+                                   'lead_acquisition' => { 'ctwa_clid' => 'c1', 'provider_message_id' => id,
+                                                           'occurred_at' => Time.current.iso8601(6) }
+                                 }))
+      say('sou pensionista e tenho câncer com laudo')
+      sweep
+      sent.clear
+      allow(ai).to receive(:turn).and_return(model(situacao: 'pensionista', doenca: 'com_documento'))
+      expect { remind_at(br('10:05')) }.to have_enqueued_job(Automations::AiTurnJob)
+      expect(sent).to be_empty
+      turn(session)
+      expect(sent).to eq(['Um especialista vai assumir.'])
+      expect(session.reload).to have_attributes(state: 'done', result: 'qualificado')
+    end
+
+    it 'hands to the turn who refused before the buttons, only once' do
+      id = SecureRandom.hex
+      session = observe(incoming('Olá', source_id: id, content_attributes: {
+                                   'lead_acquisition' => { 'ctwa_clid' => 'c1', 'provider_message_id' => id,
+                                                           'occurred_at' => Time.current.iso8601(6) }
+                                 }))
+      say('não quero, obrigado')
+      sweep
+      sent.clear
+      allow(ai).to receive(:turn).and_return(model(intent: 'not_interested'))
+      remind_at(br('10:05'))
+      turn(session)
+      expect(sent).to be_empty
+      expect(session.reload).to have_attributes(state: 'done', result: 'recusou')
+    end
+
     it 'repeats the question of the buttons when the taps cannot be read' do
       session = open_session
       allow(typebot).to receive(:continue).and_return(step(['Reserva ou reforma?'], options: %w[Reserva Reforma]))

@@ -35,6 +35,7 @@ RSpec.describe Automations::Ai::Client do
   it 'tries once more and then gives up on timeout, server error or invalid JSON' do
     [-> { stub_request(:post, url).to_timeout },
      -> { stub_request(:post, url).to_return(status: 500, body: 'texto-do-lead') },
+     -> { stub_request(:post, url).to_raise(Net::HTTPBadResponse) },
      -> { stub_request(:post, url).to_return(completion('nao e json')) },
      -> { stub_request(:post, url).to_return(completion(content.merge('intent' => 'outro').to_json)) }].each do |arrange|
       WebMock.reset!

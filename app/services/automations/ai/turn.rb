@@ -56,13 +56,13 @@ module Automations
         History.messages(@conversation).select { |m| m.incoming? && m.created_at >= @session.created_at }
                .flat_map { |m| m.attachments.to_a }
                .each { |attachment| transcribe(attachment) }
-        @session.touch # transcriptions take time; the 2-minute inflight rule restarts here
       end
 
       def transcribe(attachment)
         return unless attachment.audio? && attachment.meta&.[]('transcribed_text').blank?
 
         text = client.transcribe(attachment)
+        @session.touch # transcriptions take time; the 2-minute inflight rule restarts with each one
         attachment.update!(meta: (attachment.meta || {}).merge('transcribed_text' => text)) if text
       end
 

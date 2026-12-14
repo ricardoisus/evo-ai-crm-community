@@ -83,7 +83,8 @@ module Automations
         retryable = response.code.to_i == 429 || response.code.to_i >= 500
         Rails.logger.warn("[Automations::Ai] provider status #{response.code.to_i}")
         raise Unavailable, (retryable ? "status #{response.code.to_i}" : 'rejected')
-      rescue Timeout::Error, IOError, SystemCallError, SocketError, OpenSSL::SSL::SSLError => e
+      rescue Timeout::Error, IOError, SystemCallError, SocketError, OpenSSL::SSL::SSLError,
+             Net::HTTPBadResponse, Net::ProtocolError, Zlib::Error => e
         raise Unavailable, e.class.name
       end
 

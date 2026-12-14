@@ -13,7 +13,9 @@ module Automations
         facts = @session.ai_facts
         question = nil
         if template.include?('{pergunta}') && unread?
-          read = read_facts
+          read, closing = read_conversation
+          return hand_to_turn(inbound, index, read) if closing
+
           # Without a reading of the taps, the question the buttons were asking is repeated as text.
           read ? facts = read : question = @session.prompt.presence
         end
@@ -40,10 +42,25 @@ module Automations
         @session.ai_facts.blank? && @conversation.messages.incoming.count > 1
       end
 
-      def read_facts
-        merged_facts(read_model(pending_question({})))
+      # [facts, whether what was written already asks for an outcome]
+      def read_conversation
+        reply = read_model(pending_question({}))
+        facts = merged_facts(reply)
+        closing = %w[wants_human not_interested].include?(reply.intent) ||
+                  Qualification.result(facts['situacao'], facts['doenca']).present?
+        [facts, closing]
       rescue Unavailable
-        nil
+        [nil, false]
+      end
+
+      # Never ask again what was already answered: the turn closes it. Counts as this reminder, and the
+      # conversation is not read again.
+      def hand_to_turn(inbound, index, facts)
+        return unless still_current?(inbound)
+
+        settle(inbound, state: 'pending', reminders_sent: index + 1, last_reminder_at: Time.current,
+                        ai_since: @session.ai_since || Time.current, ai_facts: facts.merge('read' => true))
+        later
       end
 
       def personalize(text)
