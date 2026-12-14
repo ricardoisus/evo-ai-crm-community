@@ -96,5 +96,14 @@ RSpec.describe Pipelines::FollowUpFlagJob do
       call.mark_as_completed(user)
       expect(item.reload.follow_up_flagged_at).to be_present
     end
+
+    it 'backfills the activity for deals flagged before the activity existed, only once' do
+      item = stale_item
+      item.update_columns(follow_up_flagged_at: 3.hours.ago)
+
+      expect { described_class.perform_now }.to change { item.tasks.task_type_follow_up.count }.by(1)
+      item.tasks.task_type_follow_up.last.mark_as_cancelled(user)
+      expect { described_class.perform_now }.not_to(change { item.tasks.count })
+    end
   end
 end

@@ -23,7 +23,10 @@ class Pipelines::FollowUpFlagJob < ApplicationJob
               [last_by_item[item.id], item.entered_at, item.created_at, item.follow_up_completed_at].compact.max < threshold
       if stale && item.follow_up_flagged_at.nil?
         flag(item)
-      elsif !stale && item.follow_up_flagged_at.present?
+      elsif stale
+        # Já sinalizado antes de existir a atividade: garante uma atividade por sinalização.
+        Pipelines::CreateFollowUpActivity.call(item)
+      elsif item.follow_up_flagged_at.present?
         item.update_columns(follow_up_flagged_at: nil)
       end
     end

@@ -16,7 +16,7 @@ class Pipelines::CreateFollowUpActivity
 
   def call
     return nil unless @item.deal_open? && @item.completed_at.nil?
-    return nil if @item.tasks.task_type_follow_up.status_pending.where("metadata ->> 'source' = ?", SOURCE).exists?
+    return nil if already_created?
 
     creator = @item.owner || @item.assigned_by || @item.pipeline.created_by
     return nil unless creator
@@ -29,5 +29,16 @@ class Pipelines::CreateFollowUpActivity
       assigned_to: @item.owner, created_by: creator,
       metadata: { 'source' => SOURCE, 'stage_id' => @item.pipeline_stage_id, 'flagged_at' => Time.current.iso8601 }
     )
+  end
+
+  private
+
+  # Uma atividade automática por sinalização: se já existe uma criada depois que o negócio foi sinalizado
+  # (mesmo concluída ou cancelada), não cria outra; sem sinalização registrada, basta não haver pendente.
+  def already_created?
+    scope = @item.tasks.task_type_follow_up.where("metadata ->> 'source' = ?", SOURCE)
+    return scope.where('created_at >= ?', @item.follow_up_flagged_at).exists? if @item.follow_up_flagged_at
+
+    scope.status_pending.exists?
   end
 end
