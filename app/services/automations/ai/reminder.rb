@@ -2,8 +2,8 @@
 
 module Automations
   module Ai
-    # A reminder of the takeover: plain text, with the question still pending and, when it clearly is one,
-    # the first name. The last of two or more is the goodbye and is sent only once per session.
+    # A reminder of the takeover: plain text, with the question still pending and, when the profile name is
+    # recognised as a person's, the first name. The last of two or more is the goodbye and is sent only once per session.
     class Reminder < Exchange
       NAME = /\A\p{L}{2,20}\z/
 
@@ -64,10 +64,24 @@ module Automations
       end
 
       def personalize(text)
-        name = @conversation.contact.name.to_s.split.first
-        return text.gsub('{nome}') { name.capitalize } if name&.match?(NAME)
+        return text unless text.include?('{nome}')
+
+        name = first_name
+        return text.gsub('{nome}') { name.capitalize } if name
 
         text.gsub(/\{nome\}, |, \{nome\}|\{nome\}/, '').sub(/\A\p{Ll}/, &:upcase)
+      end
+
+      # WhatsApp names are often initials, shops or phrases: the model says whether this one is a person's, and
+      # only the word already in the profile is ever written. In doubt, or without an answer, no name.
+      def first_name
+        profile = @conversation.contact.name.to_s.strip
+        word = profile.split.first
+        return unless word&.match?(NAME)
+
+        word if client.first_name(profile, model: @automation.ai_takeover['model'])&.casecmp?(word)
+      rescue Unavailable
+        nil
       end
     end
   end

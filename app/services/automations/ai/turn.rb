@@ -7,7 +7,7 @@ module Automations
       QUIET = 15.seconds
       MAX_REPLY = 500
       FORBIDDEN = /R\$|%|https?:|www\.|\b[\w-]+\.(?:com|br|net|org)\b/i
-      UNHEARD_TEXT = 'Não consegui ouvir o seu áudio. Pode me responder digitando, por favor?'
+      UNHEARD_TEXT = 'Não consegui ouvir o seu áudio. Pode me responder por aqui, por favor?'
       UNAVAILABLE_TEXT = 'Um especialista do CR Advogados vai continuar o seu atendimento em breve.'
       RESULT_LABELS = { 'qualificado' => 'qualificado', 'nao_qualificado' => 'não qualificado' }.freeze
 

@@ -45,6 +45,13 @@ RSpec.describe Automations::Ai::Client do
     end
   end
 
+  it 'returns the person first name, or nil when the profile name is not one' do
+    stub_request(:post, url).to_return(completion({ 'nome' => 'Maria' }.to_json), completion({ 'nome' => nil }.to_json))
+
+    expect(client.first_name('Maria Souza')).to eq('Maria')
+    expect(client.first_name('JCP')).to be_nil
+  end
+
   it 'does not repeat a rejected request' do
     stub = stub_request(:post, url).to_return(status: 401)
     expect { turn }.to raise_error(Automations::Ai::Unavailable)
