@@ -44,6 +44,7 @@ RSpec.describe 'Automation AI takeover' do # rubocop:disable RSpec/DescribeClass
     allow_any_instance_of(Channel::Whatsapp).to receive(:provider_service).and_return(provider)
     allow(Automations::Typebot::Client).to receive(:new).and_return(typebot)
     allow(Automations::Ai::Client).to receive(:new).and_return(ai)
+    allow(ai).to receive(:first_name) { |name, **| name.split.first }
     allow(provider).to receive(:send_message) do |_number, message|
       sent << message.content
       SecureRandom.hex
@@ -138,6 +139,31 @@ RSpec.describe 'Automation AI takeover' do # rubocop:disable RSpec/DescribeClass
         remind_at(br('10:31'))
         expect(sent.first).to start_with('Oi! Pode responder')
         expect(sent.last).to start_with('Com uma resposta já sigo.')
+      end
+    end
+
+    context 'when the WhatsApp name is not recognised as a person name' do
+      let(:contact_name) { 'JCP' }
+
+      it 'leaves the name out' do
+        allow(ai).to receive(:first_name).with('JCP', model: nil).and_return(nil)
+        open_session
+        remind_at(br('10:03'))
+        expect(sent.last).to start_with('Oi! Pode responder')
+      end
+
+      it 'leaves the name out when the check is unavailable' do
+        allow(ai).to receive(:first_name).and_raise(Automations::Ai::Unavailable, 'status 500')
+        open_session
+        remind_at(br('10:03'))
+        expect(sent.last).to start_with('Oi! Pode responder')
+      end
+
+      it 'never writes a name other than the one in the profile' do
+        allow(ai).to receive(:first_name).and_return('Carlos')
+        open_session
+        remind_at(br('10:03'))
+        expect(sent.last).to start_with('Oi! Pode responder')
       end
     end
 
