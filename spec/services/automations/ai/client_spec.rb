@@ -84,4 +84,25 @@ RSpec.describe Automations::Ai::Client do
     file = double(attached?: true, download: 'abc', filename: 'a.ogg', content_type: 'audio/ogg')
     expect(client.transcribe(instance_double(Attachment, file: file))).to be_nil
   end
+
+  describe '#reminder' do
+    def reminder = client.reminder(model: 'gpt-6-luna', system: 'sistema', history: history)
+
+    it 'sends a strict schema and returns the draft' do
+      stub = stub_request(:post, url).with do |request|
+        body = JSON.parse(request.body)
+        body.dig('response_format', 'json_schema', 'strict') == true && body.dig('response_format', 'json_schema', 'name') == 'retomada'
+      end.to_return(completion({ 'send' => true, 'text' => 'Quer ver?' }.to_json))
+
+      expect(reminder).to have_attributes(send: true, text: 'Quer ver?')
+      expect(stub).to have_been_requested.once
+    end
+
+    it 'gives up on an invalid answer after a second try' do
+      stub = stub_request(:post, url).to_return(completion({ 'send' => 'sim', 'text' => 1 }.to_json))
+      expect { reminder }.to raise_error(Automations::Ai::Unavailable)
+      expect(stub).to have_been_requested.twice
+    end
+  end
 end
+

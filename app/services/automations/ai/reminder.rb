@@ -12,14 +12,17 @@ module Automations
         template = @automation.reminders[index].last
         facts = @session.ai_facts
         question = nil
-        if template.include?('{pergunta}') && unread?
+        if (template.include?('{pergunta}') || @automation.ai_takeover['agent_reminders']) && unread?
           read, closing = read_conversation
           return hand_to_turn(inbound, index, read) if closing
 
           # Without a reading of the taps, the question the buttons were asking is repeated as text.
           read ? facts = read : question = @session.prompt.presence
         end
-        text = personalize(template.gsub('{pergunta}') { question || pending_question(facts) })
+        draft = agent_text(index, facts)
+        return skip(inbound, index) if draft == :skip
+
+        text = draft || personalize(template.gsub('{pergunta}') { question || pending_question(facts) })
         return unless still_current?(inbound)
 
         id = send_text(text)
@@ -31,6 +34,32 @@ module Automations
       end
 
       private
+
+      MAX_TEXT = 500
+      FORBIDDEN = Turn::FORBIDDEN
+
+      # The text the agent wrote, :skip when it chose to send nothing, nil when it is off, unavailable or its
+      # text is not safe to send: then the configured text goes out.
+      def agent_text(index, facts)
+        return unless @automation.ai_takeover['agent_reminders']
+
+        system = ReminderPrompt.system(@automation, index: index, size: @automation.reminders.size, facts: facts,
+                                                    name: first_name&.capitalize)
+        draft = client.reminder(model: @automation.ai_takeover['model'], system: system, history: history)
+        return :skip unless draft.send
+
+        text = draft.text.gsub(/\s*[—–]\s*/, ', ').strip
+        text unless text.blank? || text.length > MAX_TEXT || text.match?(FORBIDDEN)
+      rescue Unavailable
+        nil
+      end
+
+      # Nothing to send in this step: it counts as done, and the last one closes the sequence.
+      def skip(inbound, index)
+        facts = farewell?(index) ? @session.ai_facts.merge('farewell_sent' => true) : @session.ai_facts
+        settle(inbound, state: 'waiting', ai_facts: facts, reminders_sent: index + 1,
+                        ai_since: @session.ai_since || Time.current)
+      end
 
       def farewell?(index)
         size = @automation.reminders.size
