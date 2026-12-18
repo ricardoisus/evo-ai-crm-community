@@ -16,6 +16,14 @@ class VetorialAgent::Transport
     id
   end
 
+  # Read-only: stored WhatsApp messages of one chat (never marks anything as read).
+  def find_messages(jid, page: 1, offset: 100)
+    response = post('chat/findMessages', { where: { key: { remoteJid: jid } }, page: page, offset: offset })
+    raise 'provider_unavailable' unless response.code.between?(200, 299)
+
+    JSON.parse(response.body)['messages'] || {}
+  end
+
   def typing
     post('chat/sendPresence', { number: @c.contact.phone_number.delete_prefix('+'), presence: 'composing', delay: 1000 })
   end
