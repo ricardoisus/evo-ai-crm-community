@@ -94,7 +94,7 @@ RSpec.describe Automations::Ai::Client do
         body.dig('response_format', 'json_schema', 'strict') == true && body.dig('response_format', 'json_schema', 'name') == 'retomada'
       end.to_return(completion({ 'send' => true, 'text' => 'Quer ver?' }.to_json))
 
-      expect(reminder).to have_attributes(send: true, text: 'Quer ver?')
+      expect(reminder).to have_attributes(deliver: true, text: 'Quer ver?')
       expect(stub).to have_been_requested.once
     end
 

@@ -46,7 +46,7 @@ module Automations
         system = ReminderPrompt.system(@automation, index: index, size: @automation.reminders.size, facts: facts,
                                                     name: first_name&.capitalize)
         draft = client.reminder(model: @automation.ai_takeover['model'], system: system, history: history)
-        return :skip unless draft.send
+        return :skip unless draft.deliver
 
         text = draft.text.gsub(/\s*[—–]\s*/, ', ').strip
         text unless text.blank? || text.length > MAX_TEXT || text.match?(FORBIDDEN)

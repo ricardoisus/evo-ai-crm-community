@@ -126,7 +126,7 @@ module Automations
         data = content_of(response)
         raise Unavailable, 'invalid reply' unless data.is_a?(Hash) && [true, false].include?(data['send']) && data['text'].is_a?(String)
 
-        ReminderDraft.new(send: data['send'], text: data['text'].strip)
+        ReminderDraft.new(deliver: data['send'], text: data['text'].strip)
       rescue JSON::ParserError, TypeError, NoMethodError
         raise Unavailable, 'invalid reply'
       end

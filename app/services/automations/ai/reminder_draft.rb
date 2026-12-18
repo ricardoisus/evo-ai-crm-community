@@ -2,6 +2,6 @@
 
 module Automations
   module Ai
-    ReminderDraft = Struct.new(:send, :text, keyword_init: true)
+    ReminderDraft = Struct.new(:deliver, :text, keyword_init: true)
   end
 end

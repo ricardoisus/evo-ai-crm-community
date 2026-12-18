@@ -560,7 +560,7 @@ RSpec.describe 'Automation AI takeover' do # rubocop:disable RSpec/DescribeClass
     end
     let(:systems) { [] }
 
-    def draft(text, send: true) = Automations::Ai::ReminderDraft.new(send: send, text: text)
+    def draft(text, send: true) = Automations::Ai::ReminderDraft.new(deliver: send, text: text)
 
     before do
       allow(ai).to receive(:reminder) do |system:, **|
