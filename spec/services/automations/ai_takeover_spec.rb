@@ -602,16 +602,12 @@ RSpec.describe 'Automation AI takeover' do # rubocop:disable RSpec/DescribeClass
       expect(sent).to eq(['Oi, Maria! Pode responder por aqui. Hoje você é aposentado(a), pensionista de militar, militar ou ainda trabalha?'])
     end
 
-    it 'sends the configured text when the agent text is not safe' do
-      ['Receba R$ 5 mil. Quer ver?', 'Veja em https://x.com agora', 'a' * 501].each do |bad|
+    ['Receba R$ 5 mil. Quer ver?', 'Veja em https://x.com agora', 'a' * 501, ''].each do |bad|
+      it "sends the configured text when the agent text is not safe (#{bad[0, 12].inspect})" do
         allow(ai).to receive(:reminder).and_return(draft(bad))
-        session = open_session
-        sent.clear
+        open_session
         remind_at(br('10:03'))
         expect(sent.first).to start_with('Oi, Maria!')
-        session.update!(state: 'done')
-        travel_to(br('10:00'))
-        conversation.messages.destroy_all
       end
     end
 
