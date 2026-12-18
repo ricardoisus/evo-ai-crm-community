@@ -179,6 +179,7 @@ class Api::V1::AutomationsController < Api::V1::BaseController
   def ai_takeover_param(value)
     cfg = value.to_h.except('since').reject { |_k, v| v.nil? || v == '' }
     %w[quiet_start quiet_end].each { |k| cfg[k] = cfg[k].to_i if cfg[k].to_s.match?(/\A\d{1,2}\z/) }
+    cfg['agent_reminders'] = ActiveModel::Type::Boolean.new.cast(cfg['agent_reminders']) == true if cfg.key?('agent_reminders')
     # An all-blank block must reach the validation instead of silently switching the takeover off.
     value.to_h.any? ? cfg.presence || { 'closing_text' => '' } : nil
   end

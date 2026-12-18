@@ -6,7 +6,7 @@ class Automation < ApplicationRecord
   ACTION_TYPES = %w[move_to_stage add_labels cra_qualified handoff_human handoff_ai webhook].freeze
   SETTING_KEYS = %w[reminders invalid_reply_text invalid_max human_keywords human_reply_text new_click_restarts
                     idle_expiry abandon_webhook ai_takeover].freeze
-  AI_KEYS = %w[closing_text instructions model quiet_start quiet_end since].freeze
+  AI_KEYS = %w[closing_text instructions model quiet_start quiet_end since agent_reminders reminder_facts].freeze
   AI_QUIET = { 'quiet_start' => 21, 'quiet_end' => 8 }.freeze
   AI_EXPIRY = 7.days
   REMINDERS_MAX = 5
@@ -64,7 +64,7 @@ class Automation < ApplicationRecord
   end
 
   # AI takeover of the reminders and of typed or recorded answers:
-  # { closing_text, instructions, model, quiet_start, quiet_end, since } or nil.
+  # { closing_text, instructions, model, quiet_start, quiet_end, since, agent_reminders, reminder_facts } or nil.
   def ai_takeover
     cfg = setting('ai_takeover')
     AI_QUIET.merge(cfg.compact) if cfg.is_a?(Hash) && cfg.present?
@@ -201,6 +201,8 @@ class Automation < ApplicationRecord
     errors.add(:settings, 'ai_takeover needs a closing text') if cfg['closing_text'].to_s.strip.blank?
     errors.add(:settings, "ai_takeover: closing_text max #{TEXT_MAX}") if cfg['closing_text'].to_s.length > TEXT_MAX
     errors.add(:settings, 'ai_takeover: instructions max 2000') if cfg['instructions'].to_s.length > 2000
+    errors.add(:settings, 'ai_takeover: reminder_facts max 2000') if cfg['reminder_facts'].to_s.length > 2000
+    errors.add(:settings, 'ai_takeover: agent_reminders must be true or false') unless [nil, true, false].include?(cfg['agent_reminders'])
     errors.add(:settings, 'ai_takeover: model max 100') if cfg['model'].to_s.length > 100
     AI_QUIET.each_key do |key|
       errors.add(:settings, "ai_takeover: #{key} 0 to 23") unless cfg[key].nil? || (cfg[key].is_a?(Integer) && cfg[key].between?(0, 23))

@@ -552,4 +552,81 @@ RSpec.describe 'Automation AI takeover' do # rubocop:disable RSpec/DescribeClass
       expect(session.typed_at).to be_present
     end
   end
+
+  describe 'agent reminders' do
+    let(:settings) do
+      { 'reminders' => reminders, 'human_reply_text' => 'Certo! Um especialista vai continuar.',
+        'ai_takeover' => { 'closing_text' => 'Um especialista vai assumir.', 'agent_reminders' => true } }
+    end
+    let(:systems) { [] }
+
+    def draft(text, send: true) = Automations::Ai::ReminderDraft.new(deliver: send, text: text)
+
+    before do
+      allow(ai).to receive(:reminder) do |system:, **|
+        systems << system
+        draft('Maria, militar reformado com doença grave pode ter isenção. Quer ver se você tem direito?')
+      end
+    end
+
+    it 'sends what the agent wrote, with the step, the name and the question that is missing' do
+      open_session
+      remind_at(br('10:03'))
+      expect(sent).to eq(['Maria, militar reformado com doença grave pode ter isenção. Quer ver se você tem direito?'])
+      expect(systems.first).to include('ETAPA: 1 de 5', 'NOME: Maria', 'Hoje você é aposentado(a)')
+    end
+
+    it 'sends nothing when the agent chooses so, and moves on' do
+      allow(ai).to receive(:reminder).and_return(draft('', send: false))
+      session = open_session
+      remind_at(br('10:03'))
+      expect(sent).to be_empty
+      expect(session.reload).to have_attributes(state: 'waiting', reminders_sent: 1)
+    end
+
+    it 'closes the sequence when the agent skips the goodbye' do
+      calls = 0
+      allow(ai).to receive(:reminder) { (calls += 1) < 5 ? draft('Quer ver se você tem direito?') : draft('', send: false) }
+      session = open_session
+      %w[10:03 10:31 11:02 12:03 18:05].each { |clock| remind_at(br(clock)) }
+      expect(sent.size).to eq(4)
+      expect(session.reload.ai_facts).to include('farewell_sent' => true)
+      remind_at(br('18:30'))
+      expect(sent.size).to eq(4)
+    end
+
+    it 'sends the configured text when the agent is unavailable' do
+      allow(ai).to receive(:reminder).and_raise(Automations::Ai::Unavailable, 'status 500')
+      open_session
+      remind_at(br('10:03'))
+      expect(sent).to eq(['Oi, Maria! Pode responder por aqui. Hoje você é aposentado(a), pensionista de militar, militar ou ainda trabalha?'])
+    end
+
+    ['Receba R$ 5 mil. Quer ver?', 'Veja em https://x.com agora', 'a' * 501, ''].each do |bad|
+      it "sends the configured text when the agent text is not safe (#{bad[0, 12].inspect})" do
+        allow(ai).to receive(:reminder).and_return(draft(bad))
+        open_session
+        remind_at(br('10:03'))
+        expect(sent.first).to start_with('Oi, Maria!')
+      end
+    end
+
+    it 'does not send when the lead wrote while the agent was writing' do
+      session = open_session
+      allow(ai).to receive(:reminder) do
+        say('espera')
+        draft('Quer ver se você tem direito?')
+      end
+      remind_at(br('10:03'))
+      expect(sent).to be_empty
+      expect(session.reload.state).to eq('pending')
+    end
+
+    it 'leaves the name out of the prompt when the profile is not a person name' do
+      allow(ai).to receive(:first_name).and_return(nil)
+      open_session
+      remind_at(br('10:03'))
+      expect(systems.first).to include('NOME: nenhum')
+    end
+  end
 end
