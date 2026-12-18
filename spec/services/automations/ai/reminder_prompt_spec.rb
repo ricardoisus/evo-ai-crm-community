@@ -23,6 +23,10 @@ RSpec.describe Automations::Ai::ReminderPrompt do
     expect(prompt).not_to include('últimos 5 anos')
   end
 
+  it 'never talks about the backend' do
+    expect(prompt).to include('Nunca fale dos bastidores', 'Aqui é o CR Advogados')
+  end
+
   it 'keeps the limits and the rule for who the benefit does not reach' do
     expect(prompt).to include('Não opine sobre o caso', 'Militar na reserva, na ativa ou outra situação', 'send false')
   end
