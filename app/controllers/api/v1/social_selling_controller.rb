@@ -44,6 +44,10 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
                                              :max_followups_per_day, :followup_after_hours, :max_followups, :ig_business_id,
                                              :model, :pipeline_id, :follower_sync_enabled, :follower_sync_minutes,
                                              :follower_full_read_hours, :browser_openings_per_day, :exclude_usernames, :remote_login_url,
+                                             :comment_trigger_enabled, :story_trigger_enabled, :comment_public_reply_enabled,
+                                             :comment_private_reply, :comment_button_title,
+                                             :diagnostic_reminder_hours, :diagnostic_reminder_text,
+                                             comment_keywords: [], comment_public_replies: [], comment_only_usernames: [],
                                              opening_interval_min: [], followup_interval_min: [],
                                              followup_messages: %w[1 2 3], stage_ids: SocialSelling::Pipeline::STAGES,
                                              notify_user_ids: [], exclude_usernames: [], lead_test_usernames: []).to_h
@@ -287,11 +291,15 @@ class Api::V1::SocialSellingController < Api::V1::BaseController
               browser_openings_per_day]
     attrs.each_with_object({}) do |(k, v), out|
       out[k] = if ints.include?(k) then v.to_i
-               elsif %w[followup_after_hours follower_full_read_hours].include?(k) then v.to_f
+               elsif %w[followup_after_hours follower_full_read_hours diagnostic_reminder_hours].include?(k) then v.to_f
                elsif k.end_with?('_interval_min') then Array(v).map(&:to_f).first(2)
-               elsif %w[auto_approach follower_sync_enabled].include?(k) then ActiveModel::Type::Boolean.new.cast(v)
+               elsif %w[auto_approach follower_sync_enabled comment_trigger_enabled story_trigger_enabled
+                        comment_public_reply_enabled].include?(k)
+                 ActiveModel::Type::Boolean.new.cast(v)
+               elsif %w[comment_keywords comment_public_replies].include?(k) then Array(v).map { |t| t.to_s.strip }.compact_blank.uniq
+               elsif %w[comment_private_reply comment_button_title diagnostic_reminder_text].include?(k) then v.to_s.strip
                elsif k == 'remote_login_url' then v.to_s.strip.presence
-               elsif %w[exclude_usernames lead_test_usernames].include?(k)
+               elsif %w[exclude_usernames lead_test_usernames comment_only_usernames].include?(k)
                  (v.is_a?(Array) ? v : v.to_s.split(/[\s,;]+/)).map { |u| SocialSellingProspect.normalize(u) }.compact_blank.uniq
                elsif k == 'followup_messages' then v.to_h.transform_values { |t| t.to_s.strip }
                else
